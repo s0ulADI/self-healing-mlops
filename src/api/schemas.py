@@ -6,12 +6,12 @@ from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from src.data.preprocess import FEATURE_COLUMNS
 
-_NON_NEGATIVE_FEATURES: frozenset[str] = frozenset({"Time", "Amount"})
+NON_NEGATIVE_FEATURES: frozenset[str] = frozenset({"Time", "Amount"})
 
 
 def _feature_field(column: str) -> Any:
     """Return the (type, field) definition of a required, finite feature."""
-    minimum = 0 if column in _NON_NEGATIVE_FEATURES else None
+    minimum = 0 if column in NON_NEGATIVE_FEATURES else None
     return float, Field(ge=minimum, allow_inf_nan=False)
 
 

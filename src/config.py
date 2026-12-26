@@ -35,11 +35,17 @@ class Settings(BaseSettings):
     RAW_DATA_PATH: Path = _under("RAW_DATA_DIR", "creditcard.csv")
     REFERENCE_DATA_PATH: Path = _under("REFERENCE_DATA_DIR", "reference.parquet")
     PREDICTIONS_LOG_PATH: Path = _under("PRODUCTION_DATA_DIR", "predictions.jsonl")
+    LABELED_BATCH_PATH: Path = _under("PRODUCTION_DATA_DIR", "labeled_batch.parquet")
+    DRIFT_REPORT_HTML_PATH: Path = _under("REPORTS_DIR", "drift_report.html")
+    DRIFT_SUMMARY_JSON_PATH: Path = _under("REPORTS_DIR", "drift_summary.json")
 
     # Data split and monitoring
     RANDOM_SEED: int = 42
     TEST_SIZE: float = Field(default=0.2, gt=0, lt=1)
     DRIFT_SHARE_THRESHOLD: float = Field(default=0.3, ge=0, le=1)
+    # Per-column Kolmogorov-Smirnov p-value at or below which a column counts as drifted.
+    DRIFT_P_VALUE_THRESHOLD: float = Field(default=0.05, gt=0, lt=1)
+    DRIFT_MIN_ROWS: int = Field(default=50, gt=0)
 
     # Synthetic fallback dataset, used when RAW_DATA_PATH does not exist
     SYNTHETIC_N_ROWS: int = Field(default=10_000, gt=0)
@@ -56,6 +62,31 @@ class Settings(BaseSettings):
         "V14": -1.8,
         "V17": -1.2,
     }
+
+    # Traffic simulator
+    API_URL: str = "http://127.0.0.1:8000"
+    API_TIMEOUT_SECONDS: float = Field(default=10.0, gt=0)
+    SIMULATOR_N_SAMPLES: int = Field(default=300, gt=0)
+    # Noise size in standard deviations (relative to the value itself for Time and Amount).
+    SIMULATOR_NOISE_SCALE: float = Field(default=0.05, ge=0)
+
+    # Simulated drift. Shifts are in standard deviations of the reference column.
+    SIMULATOR_DRIFT_COLUMNS: list[str] = [
+        "Amount",
+        *("V1", "V2", "V5", "V6", "V8", "V9", "V13", "V15", "V19", "V20", "V21", "V22"),
+    ]
+    SIMULATOR_DRIFT_SHIFT: float = 1.0
+    SIMULATOR_DRIFT_SCALE: float = Field(default=1.5, gt=0)
+    # Drifted fraud drops the known signal (SYNTHETIC_FRAUD_SHIFTS) and shows this one.
+    SIMULATOR_DRIFT_FRAUD_SHIFTS: dict[str, float] = {
+        "V3": -2.5,
+        "V7": -2.5,
+        "V11": 2.5,
+        "V16": -2.0,
+        "V18": -2.0,
+    }
+    # Higher than the normal rate, so that a small labeled batch has fraud to learn from.
+    SIMULATOR_DRIFT_FRAUD_RATE: float = Field(default=0.1, gt=0, lt=1)
 
     # XGBoost hyperparameters
     XGB_N_ESTIMATORS: int = Field(default=300, gt=0)
