@@ -7,6 +7,7 @@ from mlflow import MlflowClient
 
 from src.config import Settings
 from src.data.preprocess import FEATURE_COLUMNS, generate_synthetic_data
+from src.models.registry import find_alias_version
 from src.models.train import build_params, compute_scale_pos_weight, train_and_register
 
 
@@ -36,9 +37,12 @@ def test_params_come_from_settings(settings: Settings) -> None:
 
 def test_train_logs_registers_and_moves_alias(fast_settings: Settings) -> None:
     first = train_and_register(fast_settings)
+    client = MlflowClient()
+    client.set_registered_model_alias("fraud-detector", "previous-champion", "1")
     second = train_and_register(fast_settings)
 
-    client = MlflowClient()
+    # A fresh baseline has no predecessor to roll back to.
+    assert find_alias_version(fast_settings, "previous-champion") is None
     champion = client.get_model_version_by_alias("fraud-detector", "champion")
     assert (first.model_version, second.model_version) == ("1", "2")
     assert str(champion.version) == second.model_version

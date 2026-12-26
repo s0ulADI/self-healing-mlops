@@ -1,6 +1,7 @@
 """Load, validate and split the fraud dataset, and save the splits as the baseline."""
 
 import logging
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -124,11 +125,34 @@ def write_parquet(data: pd.DataFrame, path: Path) -> None:
     temporary.replace(path)
 
 
+def copy_file(source: Path, target: Path) -> None:
+    """Copy through a temporary file, so that the target is never partial."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_suffix(".tmp")
+    shutil.copyfile(source, temporary)
+    temporary.replace(target)
+
+
+def back_up_data(settings: Settings) -> None:
+    """Copy the reference and training history, for a rollback of the next promotion."""
+    if settings.TRAINING_HISTORY_PATH.exists():
+        copy_file(settings.TRAINING_HISTORY_PATH, settings.PREVIOUS_TRAINING_HISTORY_PATH)
+    else:
+        settings.PREVIOUS_TRAINING_HISTORY_PATH.unlink(missing_ok=True)
+    copy_file(settings.REFERENCE_DATA_PATH, settings.PREVIOUS_REFERENCE_DATA_PATH)
+
+
+def remove_backups(settings: Settings) -> None:
+    """Delete the copies made by back_up_data, if there are any."""
+    settings.PREVIOUS_REFERENCE_DATA_PATH.unlink(missing_ok=True)
+    settings.PREVIOUS_TRAINING_HISTORY_PATH.unlink(missing_ok=True)
+
+
 def prepare_data(settings: Settings | None = None) -> PreparedData:
     """Load and split the data, and save the splits as a fresh baseline.
 
-    The training split becomes the drift reference. The training history of earlier
-    retraining runs is deleted.
+    The training split becomes the drift reference. The training history and backups of
+    earlier retraining runs are deleted.
     """
     settings = settings or get_settings()
     settings.ensure_directories()
@@ -138,6 +162,7 @@ def prepare_data(settings: Settings | None = None) -> PreparedData:
 
     # Written last: without it, bootstrap treats the baseline as incomplete.
     settings.BASELINE_SOURCE_PATH.unlink(missing_ok=True)
+    remove_backups(settings)
     write_parquet(train, settings.REFERENCE_DATA_PATH)
     write_parquet(test, settings.TEST_DATA_PATH)
     write_parquet(replay, settings.REPLAY_DATA_PATH)

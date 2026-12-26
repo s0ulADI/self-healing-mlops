@@ -13,6 +13,8 @@ flowchart LR
     SIM -->|labeled batch| GATE
     LOG --> DRIFT{Evidently drift check}
     TIMER[Healer service] -->|every 5 minutes| DRIFT
+    TIMER -->|new labels| CHECK{Champion worse than previous?}
+    CHECK -->|yes: roll back| REG
     DRIFT -->|healthy| STOP[Keep champion]
     DRIFT -->|drift| GATE{Retrain, then champion vs. challenger}
     GATE -->|challenger loses| STOP
@@ -27,7 +29,7 @@ flowchart LR
 - **Metrics for imbalanced data:** models are judged on F1, precision, recall and PR-AUC, never on accuracy, which looks excellent for a model that catches no fraud.
 - **Fair promotion gate:** champion and challenger are scored on the same holdout, which contains drifted rows and nothing either model was trained on. Duplicates are removed before splitting, and simulated traffic comes from rows set aside for it.
 - **Zero-downtime hot reload:** `/reload` swaps the model in memory. If loading fails, the current model keeps serving.
-- **One-step rollback:** each promotion saves the old version under `@previous-champion`.
+- **Automatic rollback:** when new labels arrive, the champion is compared with `@previous-champion`. If it is clearly worse, the alias, drift reference and training history all go back, and the API reloads at once. An interrupted rollback is finished at the next check.
 - **Drift that clears:** after a promotion, the new traffic becomes the drift reference, so the same shift does not trigger retraining forever.
 - **One-command stack:** Docker Compose starts MLflow, trains the first model if there is none, and then starts the API and the healer.
 
@@ -92,6 +94,30 @@ curl http://localhost:8000/health
 
 After healing, the drifted traffic is the new normal, so sending `--mode normal` traffic counts as drift. To repeat the demo from the start, train a fresh baseline with `docker compose exec api python -m src.models.train`, and wait for the healer's next check to load it.
 
+## Watch it roll back
+
+A labeling bug can get a bad model through any gate that trusts the labels. `--swap-labels` simulates one, by saving fraud as legitimate and the reverse. Start from a fresh baseline with the healer running, as above:
+
+```bash
+# 1. The healer promotes a model trained on swapped labels (wait for "Promoted version")
+docker compose exec api python -m src.monitoring.simulator --mode drifted --n-samples 2000 --clear-log --swap-labels
+docker compose logs -f healer
+
+# 2. Correct labels expose it: the healer rolls back, then retrains on them
+docker compose exec api python -m src.monitoring.simulator --mode drifted --n-samples 2000
+docker compose logs -f healer
+```
+
+In a test run on the Kaggle data, with a check every 30 seconds:
+
+| Step | F1 | Compared with |
+|---|---|---|
+| Bad model is promoted, judged by swapped labels | 0.967 | 0.161 (old model) |
+| Correct labels arrive | 0.078 | 0.386 (old model) |
+| Healed model, after the rollback | 0.898 | 0.569 (old model) |
+
+The API stopped serving the bad model 15 seconds after the correct traffic ended, and served the healed one after 84 seconds. To roll back by hand, stop the healer and run `docker compose exec api python -m src.models.rollback --force --notify-api`.
+
 ## Load test
 
 ```bash
@@ -117,4 +143,5 @@ pytest -v
 - Neither the API nor MLflow has authentication, so Compose publishes both on localhost only.
 - The API runs one worker, because the prediction log and the loaded model belong to one process.
 - Labels are simulated and arrive with the traffic. Real fraud labels can take weeks, and the healer waits for them.
-- Do not run `src.models.retrain` by hand while the healer is running: two runs at once could overwrite each other's aliases and files.
+- Rollback goes back one version, and only correct labels can trigger it. While a labeling bug lasts, a bad model looks good.
+- Do not run `src.models.retrain` or `src.models.rollback` by hand while the healer is running: two runs at once could overwrite each other's aliases and files.

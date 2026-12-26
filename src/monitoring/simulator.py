@@ -155,8 +155,11 @@ def simulate(
     api_url: str | None = None,
     clear_log: bool = False,
     seed: int | None = None,
+    swap_labels: bool = False,
 ) -> SimulationResult:
     """Send a batch to the API and save the accepted rows with their labels.
+
+    ``swap_labels`` saves fraud as legitimate and the reverse, to simulate a labeling bug.
 
     The prediction log is cleared only once the API is known to be up.
     """
@@ -175,7 +178,11 @@ def simulate(
 
     accepted = batch.loc[predictions.index]
     is_fraud = accepted[TARGET_COLUMN] == 1
-    write_parquet(accepted.reset_index(drop=True), settings.LABELED_BATCH_PATH)
+    labeled = accepted.reset_index(drop=True)
+    if swap_labels:
+        logger.warning("Saving swapped labels")
+        labeled[TARGET_COLUMN] = 1 - labeled[TARGET_COLUMN]
+    write_parquet(labeled, settings.LABELED_BATCH_PATH)
 
     result = SimulationResult(
         sent=len(batch),
@@ -212,9 +219,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--api-url", default=settings.API_URL)
     parser.add_argument("--clear-log", action="store_true", help="delete the prediction log first")
     parser.add_argument("--seed", type=int, help="make the batch reproducible")
+    parser.add_argument(
+        "--swap-labels", action="store_true", help="save wrong labels, to demonstrate a rollback"
+    )
     args = parser.parse_args(argv)
     try:
-        simulate(args.mode, args.n_samples, settings, args.api_url, args.clear_log, args.seed)
+        simulate(
+            args.mode,
+            args.n_samples,
+            settings,
+            args.api_url,
+            args.clear_log,
+            args.seed,
+            args.swap_labels,
+        )
     except SimulationError as error:
         logger.error("%s", error)
         return 1

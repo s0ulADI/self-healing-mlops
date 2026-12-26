@@ -26,6 +26,7 @@ from src.config import Settings, get_settings
 from src.data.preprocess import (
     FEATURE_COLUMNS,
     TARGET_COLUMN,
+    back_up_data,
     validate_schema,
     write_parquet,
 )
@@ -36,6 +37,8 @@ logger = logging.getLogger(__name__)
 
 # Tag of a run whose challenger was rejected; the value identifies the labeled batch.
 REJECTED_BATCH_TAG = "rejected_batch"
+# Tag of a model version; the value identifies the labeled batch it was trained on.
+TRAINED_BATCH_TAG = "trained_batch"
 
 
 class RetrainError(RuntimeError):
@@ -219,19 +222,26 @@ def train_challenger(
             signature=infer_signature(features, model.predict(features)),
             registered_model_name=settings.MODEL_NAME,
         )
-    return run.info.run_id, str(model_info.registered_model_version), metrics
+    version = str(model_info.registered_model_version)
+    MlflowClient().set_model_version_tag(
+        settings.MODEL_NAME, version, TRAINED_BATCH_TAG, fingerprint(data.batch)
+    )
+    return run.info.run_id, version, metrics
 
 
 def promote(
     data: RetrainData, champion_version: str, challenger_version: str, settings: Settings
 ) -> None:
-    """Move the aliases, then save the new training history and drift reference.
+    """Back up the data, move the aliases, and save the new training history and reference.
 
     The labeled batch alone becomes the reference. Mixed with the older, larger data, the
     traffic the new champion was trained for would still be reported as drift. The
     reference is written last: after a crash, drift is still detected and the run repeats.
+    The previous-champion alias is absent while the backups do not match it.
     """
     client = MlflowClient()
+    client.delete_registered_model_alias(settings.MODEL_NAME, settings.PREVIOUS_CHAMPION_ALIAS)
+    back_up_data(settings)
     client.set_registered_model_alias(
         settings.MODEL_NAME, settings.PREVIOUS_CHAMPION_ALIAS, champion_version
     )

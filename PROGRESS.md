@@ -10,9 +10,10 @@
 - [x] M7: Docker, docker-compose, GitHub Actions CI, benchmarks, README
 - [x] M8: Healer service (scheduled drift check, retraining, promotion and API reload)
 - [x] M9: Real Kaggle data (deduplicated train/test/replay splits, realistic simulator, real benchmarks)
+- [x] M10: Automatic rollback to `previous-champion` when fresh labels show a bad promotion
 
 ## Last Session Notes
-- Current status: M1 to M9 built. `python -m src.models.train` prepares data, trains, registers `fraud-detector` and assigns `champion`.
+- Current status: M1 to M10 built. `python -m src.models.train` prepares data, trains, registers `fraud-detector` and assigns `champion`.
 - Synthetic data is used until `data/raw/creditcard.csv` exists. `bootstrap` then trains a new baseline, as `source.txt` records where the current one came from. The CSV is not in Git, so CI always uses synthetic data.
 - `src.models.train` creates a fresh baseline: it moves `champion` without a comparison, resets the reference and deletes the training history. Use `src.models.retrain` for everything after that.
 - Serve with `uvicorn src.api.main:app`. The alias is resolved to a version, and that exact version is loaded, so logged versions are always correct.
@@ -36,4 +37,7 @@
 - `python -m src.monitoring.healer [--once]` runs the loop (`healer` in Compose, every `HEAL_INTERVAL_SECONDS`). It also reloads the API whenever its version differs from `champion`. Do not retrain by hand while it runs.
 - Without `--force`, retraining is skipped if the labeled batch itself has not drifted, or if a challenger trained on it was already rejected (MLflow run tag `rejected_batch`).
 - The drift check reads only the last `DRIFT_WINDOW_ROWS` predictions.
-- Next step: Suggested upgrades are automatic rollback to `previous-champion`, a Grafana dashboard and locked dependencies.
+- `python -m src.models.rollback [--force] [--notify-api]` compares the champion with `previous-champion` on the test split plus fresh labels. The healer runs it before each drift check. It rolls back if F1 is lower by more than `ROLLBACK_MIN_F1_DROP`.
+- Rollback order matters for crash safety: tag the bad version `rolled_back`, restore the data (copies in `data/reference/previous/`), move `champion`, reload the API, delete the `previous-champion` alias, delete the copies. A tagged champion, or `champion` equal to `previous-champion`, means that the next check must finish the job.
+- Batch tags are separate: `trained_batch` and `rollback_checked_batch` are on model versions, `rejected_batch` is on runs. The batch that causes a rollback can therefore still be used for retraining.
+- Next step: Suggested upgrades are a Grafana dashboard, locked dependencies and an API key for `/reload`.

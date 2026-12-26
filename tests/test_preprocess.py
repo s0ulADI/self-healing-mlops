@@ -154,11 +154,17 @@ def test_prepare_data_saves_splits(settings: Settings) -> None:
         pd.testing.assert_frame_equal(pd.read_parquet(path), split)
 
 
-def test_prepare_data_resets_training_history(settings: Settings) -> None:
-    settings.ensure_directories()
-    settings.TRAINING_HISTORY_PATH.touch()
+def test_prepare_data_resets_history_and_backups(settings: Settings) -> None:
+    outdated = (
+        settings.TRAINING_HISTORY_PATH,
+        settings.PREVIOUS_REFERENCE_DATA_PATH,
+        settings.PREVIOUS_TRAINING_HISTORY_PATH,
+    )
+    settings.PREVIOUS_REFERENCE_DATA_PATH.parent.mkdir(parents=True)
+    for path in outdated:
+        path.touch()
     prepare_data(settings)
-    assert not settings.TRAINING_HISTORY_PATH.exists()
+    assert not any(path.exists() for path in outdated)
 
 
 def test_synthetic_baseline_is_outdated_once_real_data_exists(settings: Settings) -> None:

@@ -1,4 +1,4 @@
-"""Tests for the healing loop. Retraining is mocked; tests/test_retrain.py covers it."""
+"""Tests for the healing loop. Retraining and rollback have their own tests."""
 
 import json
 from collections.abc import Iterator
@@ -11,6 +11,7 @@ import requests
 
 from src.config import Settings
 from src.models.retrain import RetrainError, RetrainResult
+from src.models.rollback import RollbackResult
 from src.monitoring import healer
 from src.monitoring.drift import DriftCheckError
 
@@ -20,9 +21,16 @@ def steps(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     """Replace everything a cycle calls. By default, the API serves the champion."""
     mock = MagicMock()
     mock.retrain.return_value = RetrainResult(drift_detected=False, skip_reason="healthy")
+    mock.check_rollback.return_value = RollbackResult(rolled_back=False, reason="none")
     mock.get_served_version.return_value = "1"
     mock.get_champion_version.return_value = "1"
-    for name in ("retrain", "get_served_version", "get_champion_version", "notify_reload"):
+    for name in (
+        "check_rollback",
+        "retrain",
+        "get_served_version",
+        "get_champion_version",
+        "notify_reload",
+    ):
         monkeypatch.setattr(healer, name, getattr(mock, name))
     return mock
 
@@ -55,13 +63,40 @@ def test_cycle_retrains_and_leaves_synced_api_alone(settings: Settings, steps: M
 
 
 @pytest.mark.parametrize("served", ["1", None], ids=["old-model", "no-model"])
-def test_cycle_repeats_missed_reload(
+def test_sync_repeats_missed_reload(
     settings: Settings, steps: MagicMock, served: str | None
 ) -> None:
     steps.get_served_version.return_value = served
     steps.get_champion_version.return_value = "2"
-    healer.run_cycle(settings)
+    healer.sync_api(settings)
     steps.notify_reload.assert_called_once_with(settings)
+
+
+def test_cycle_rolls_back_and_syncs_api_before_retraining(
+    settings: Settings, steps: MagicMock
+) -> None:
+    # The reload during the rollback failed, so the API still serves the bad version.
+    steps.get_served_version.side_effect = ["2", "1"]
+    healer.run_cycle(settings)
+    steps.check_rollback.assert_called_once_with(settings, notify_api=True)
+    assert [call[0] for call in steps.mock_calls] == [
+        "check_rollback",
+        "get_served_version",
+        "get_champion_version",
+        "notify_reload",
+        "retrain",
+        "get_served_version",
+        "get_champion_version",
+    ]
+
+
+def test_failed_rollback_blocks_retraining_but_not_sync(
+    settings: Settings, steps: MagicMock
+) -> None:
+    steps.check_rollback.side_effect = RuntimeError("registry unavailable")
+    healer.run_cycle(settings)
+    steps.retrain.assert_not_called()
+    steps.get_served_version.assert_called_once()
 
 
 @pytest.mark.parametrize(
@@ -72,7 +107,7 @@ def test_cycle_survives_retraining_errors(
 ) -> None:
     steps.retrain.side_effect = error
     healer.run_cycle(settings)
-    steps.get_served_version.assert_called_once()
+    assert steps.get_served_version.call_count == 2
 
 
 def test_cycle_survives_unreachable_api(settings: Settings, steps: MagicMock) -> None:

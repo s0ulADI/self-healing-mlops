@@ -1,9 +1,7 @@
 """Tests for retraining and promotion, using a temporary MLflow registry and no running API."""
 
-import shutil
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from pathlib import Path
 from threading import Thread
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -24,42 +22,12 @@ from src.models.retrain import (
     notify_reload,
     retrain,
 )
-from src.models.train import train_and_register
 from src.monitoring.drift import DriftCheckError, detect_drift
 from src.monitoring.simulator import Mode, build_batch
 from tests.test_drift import write_log
 
 MODEL = "fraud-detector"
 BATCH_ROWS = 500
-SMALL = {"SYNTHETIC_N_ROWS": 4_000, "SYNTHETIC_FRAUD_RATE": 0.05, "XGB_N_ESTIMATORS": 10}
-
-
-@pytest.fixture(scope="module")
-def baseline(
-    tmp_path_factory: pytest.TempPathFactory, migrated_db: Path, fast_model_logging: None
-) -> Iterator[Path]:
-    """Project directory with version 1 trained and registered as champion, for copying."""
-    root = tmp_path_factory.mktemp("baseline")
-    shutil.copy(migrated_db, root / "mlflow.db")
-    previous_uri = mlflow.get_tracking_uri()
-    with pytest.MonkeyPatch.context() as patch:
-        for name in Settings.model_fields:
-            patch.delenv(name, raising=False)
-        train_and_register(Settings(_env_file=None, PROJECT_ROOT=root).model_copy(update=SMALL))
-    yield root
-    mlflow.set_tracking_uri(previous_uri)
-
-
-@pytest.fixture
-def trained(settings: Settings, baseline: Path) -> Settings:
-    """Settings for a private copy of the baseline database and data.
-
-    New model files still go to the baseline's artifact directory, under unique names.
-    """
-    shutil.copy(baseline / "mlflow.db", settings.PROJECT_ROOT / "mlflow.db")
-    shutil.copytree(baseline / "data", settings.DATA_DIR)
-    mlflow.set_tracking_uri(settings.MLFLOW_TRACKING_URI)
-    return settings.model_copy(update=SMALL)
 
 
 @pytest.fixture
@@ -170,6 +138,7 @@ def test_promotes_better_challenger_and_heals_drift(
 ) -> None:
     batch = save_traffic(trained, "drifted")
     later_traffic = build_batch("drifted", BATCH_ROWS, trained, seed=1)
+    old_reference = pd.read_parquet(trained.REFERENCE_DATA_PATH)
 
     result = retrain(trained)
 
@@ -192,6 +161,9 @@ def test_promotes_better_challenger_and_heals_drift(
     assert signature.inputs.input_names() == FEATURE_COLUMNS
 
     pd.testing.assert_frame_equal(pd.read_parquet(trained.REFERENCE_DATA_PATH), batch)
+    pd.testing.assert_frame_equal(
+        pd.read_parquet(trained.PREVIOUS_REFERENCE_DATA_PATH), old_reference
+    )
     write_log(trained, later_traffic)
     assert detect_drift(trained).drift_detected is False
 

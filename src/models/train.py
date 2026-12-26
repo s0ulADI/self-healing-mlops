@@ -83,7 +83,7 @@ def train_and_register(settings: Settings | None = None) -> TrainingResult:
     """Train a model, log it to MLflow, register it and assign the model alias.
 
     The alias always moves to the new version; there is no comparison with the current
-    champion.
+    champion. The previous-champion alias is removed, as its data is replaced.
     """
     settings = settings or get_settings()
     data = prepare_data(settings)
@@ -115,7 +115,9 @@ def train_and_register(settings: Settings | None = None) -> TrainingResult:
         )
 
     version = str(model_info.registered_model_version)
-    MlflowClient().set_registered_model_alias(settings.MODEL_NAME, settings.MODEL_ALIAS, version)
+    client = MlflowClient()
+    client.set_registered_model_alias(settings.MODEL_NAME, settings.MODEL_ALIAS, version)
+    client.delete_registered_model_alias(settings.MODEL_NAME, settings.PREVIOUS_CHAMPION_ALIAS)
     logger.info(
         "Registered %s version %s as '%s' with metrics %s",
         settings.MODEL_NAME,

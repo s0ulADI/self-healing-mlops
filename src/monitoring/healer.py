@@ -1,4 +1,4 @@
-"""Check for drift at a fixed interval, and retrain, promote and reload when needed.
+"""Check the model at a fixed interval, and roll back, retrain and reload when needed.
 
 Run with ``python -m src.monitoring.healer [--once]``. Do not retrain by hand while it runs:
 two retraining runs at the same time could overwrite each other's aliases and files.
@@ -15,6 +15,7 @@ import requests
 
 from src.config import Settings, get_settings
 from src.models.retrain import RetrainError, get_champion_version, notify_reload, retrain
+from src.models.rollback import check_rollback
 from src.monitoring.drift import DriftCheckError
 
 logger = logging.getLogger(__name__)
@@ -31,17 +32,33 @@ def get_served_version(settings: Settings) -> str | None:
 def sync_api(settings: Settings) -> None:
     """Reload the API if it is not serving the champion.
 
-    This repeats a reload that failed after a promotion. By then the drift has cleared, so
-    nothing else would trigger it.
+    This repeats a reload that failed after a promotion or rollback, which nothing else would
+    trigger. Errors are logged.
     """
-    served, champion = get_served_version(settings), get_champion_version(settings)
-    if served != champion:
-        logger.warning("The API serves version %s, the champion is %s", served, champion)
-        notify_reload(settings)
+    try:
+        served, champion = get_served_version(settings), get_champion_version(settings)
+        if served != champion:
+            logger.warning("The API serves version %s, the champion is %s", served, champion)
+            notify_reload(settings)
+    except Exception as error:
+        logger.warning("Could not compare the API with the registry: %s", error)
 
 
 def run_cycle(settings: Settings) -> None:
-    """Run one check. Errors are logged, so that the next cycle can try again."""
+    """Run one check. Errors are logged, so that the next cycle can try again.
+
+    The rollback check comes first, because it restores the drift reference. The API is
+    synced before retraining, which can take minutes.
+    """
+    try:
+        logger.info("Rollback check: %s", check_rollback(settings, notify_api=True).reason)
+    except Exception:
+        # The aliases and data may not match until the rollback is finished.
+        logger.exception("The rollback check failed; not retraining in this cycle")
+        sync_api(settings)
+        return
+    sync_api(settings)
+
     try:
         result = retrain(settings, notify_api=True)
         if result.skip_reason:
@@ -52,11 +69,7 @@ def run_cycle(settings: Settings) -> None:
         logger.warning("Cannot check or retrain yet: %s", error)
     except Exception:
         logger.exception("The cycle failed")
-
-    try:
-        sync_api(settings)
-    except Exception as error:
-        logger.warning("Could not compare the API with the registry: %s", error)
+    sync_api(settings)
 
 
 def run_forever(settings: Settings, stop: Event) -> None:

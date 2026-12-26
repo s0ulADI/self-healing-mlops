@@ -74,3 +74,43 @@ def registry(settings: Settings, migrated_db: Path, fast_model_logging: None) ->
     shutil.copy(migrated_db, settings.PROJECT_ROOT / "mlflow.db")
     yield settings
     mlflow.set_tracking_uri(previous_uri)
+
+
+# Settings for small data and a small model.
+SMALL = {"SYNTHETIC_N_ROWS": 4_000, "SYNTHETIC_FRAUD_RATE": 0.05, "XGB_N_ESTIMATORS": 10}
+
+
+@pytest.fixture(scope="session")
+def baseline(
+    tmp_path_factory: pytest.TempPathFactory, migrated_db: Path, fast_model_logging: None
+) -> Path:
+    """Project directory with version 1 trained and registered as champion, for copying."""
+    import mlflow
+
+    from src.models.train import train_and_register
+
+    root = tmp_path_factory.mktemp("baseline")
+    shutil.copy(migrated_db, root / "mlflow.db")
+    previous_uri = mlflow.get_tracking_uri()
+    with pytest.MonkeyPatch.context() as patch:
+        for name in Settings.model_fields:
+            patch.delenv(name, raising=False)
+        train_and_register(Settings(_env_file=None, PROJECT_ROOT=root).model_copy(update=SMALL))
+    mlflow.set_tracking_uri(previous_uri)
+    return root
+
+
+@pytest.fixture
+def trained(settings: Settings, baseline: Path) -> Iterator[Settings]:
+    """Settings for a private copy of the baseline database and data.
+
+    New model files still go to the baseline's artifact directory, under unique names.
+    """
+    import mlflow
+
+    previous_uri = mlflow.get_tracking_uri()
+    shutil.copy(baseline / "mlflow.db", settings.PROJECT_ROOT / "mlflow.db")
+    shutil.copytree(baseline / "data", settings.DATA_DIR)
+    mlflow.set_tracking_uri(settings.MLFLOW_TRACKING_URI)
+    yield settings.model_copy(update=SMALL)
+    mlflow.set_tracking_uri(previous_uri)

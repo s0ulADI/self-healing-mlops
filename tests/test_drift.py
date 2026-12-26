@@ -169,6 +169,16 @@ def test_simulate_saves_only_accepted_rows(
     assert result.fraud_rows == saved[TARGET_COLUMN].sum() > 0
 
 
+def test_swapped_labels_are_saved(
+    settings: Settings, reference: pd.DataFrame, api: type[FakeSession]
+) -> None:
+    simulate("drifted", 60, settings, seed=SEED, swap_labels=True)
+    expected = build_batch("drifted", 60, settings, SEED)
+    saved = pd.read_parquet(settings.LABELED_BATCH_PATH)
+    pd.testing.assert_series_equal(saved[TARGET_COLUMN], 1 - expected[TARGET_COLUMN])
+    pd.testing.assert_frame_equal(saved[FEATURE_COLUMNS], expected[FEATURE_COLUMNS])
+
+
 @pytest.mark.parametrize("clear_log", [True, False])
 def test_log_is_cleared_only_on_request(
     settings: Settings, reference: pd.DataFrame, api: type[FakeSession], clear_log: bool

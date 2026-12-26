@@ -41,6 +41,13 @@ class Settings(BaseSettings):
     # Rows the champion was trained on. Absent until the first promotion by retraining;
     # until then they are the reference data.
     TRAINING_HISTORY_PATH: Path = _under("REFERENCE_DATA_DIR", "training_history.parquet")
+    # Copies of the reference and training history from before the last promotion.
+    PREVIOUS_REFERENCE_DATA_PATH: Path = _under(
+        "REFERENCE_DATA_DIR", "previous", "reference.parquet"
+    )
+    PREVIOUS_TRAINING_HISTORY_PATH: Path = _under(
+        "REFERENCE_DATA_DIR", "previous", "training_history.parquet"
+    )
     PREDICTIONS_LOG_PATH: Path = _under("PRODUCTION_DATA_DIR", "predictions.jsonl")
     LABELED_BATCH_PATH: Path = _under("PRODUCTION_DATA_DIR", "labeled_batch.parquet")
     DRIFT_REPORT_HTML_PATH: Path = _under("REPORTS_DIR", "drift_report.html")
@@ -108,6 +115,9 @@ class Settings(BaseSettings):
     RETRAIN_BATCH_HOLDOUT_SIZE: float = Field(default=0.4, gt=0, lt=1)
     # The challenger must reach the champion's F1 plus this; at 0, a tie promotes it.
     PROMOTION_MIN_F1_DELTA: float = Field(default=0.0, ge=0, le=1)
+    # Roll back if the champion's F1 on fresh labels is lower than its predecessor's by more
+    # than this. A model that healed well can be slightly worse on the original transactions.
+    ROLLBACK_MIN_F1_DROP: float = Field(default=0.05, ge=0, le=1)
 
     # Serving. 0.5 matches the cutoff XGBClassifier.predict uses for the training metrics.
     FRAUD_THRESHOLD: float = Field(default=0.5, ge=0, le=1)
