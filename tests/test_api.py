@@ -7,7 +7,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import numpy as np
-import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
@@ -19,13 +18,17 @@ from src.data.preprocess import FEATURE_COLUMNS
 
 
 class FakeModel:
-    """Returns a fixed fraud probability and checks the feature order."""
+    """Returns a fixed fraud probability and checks the feature order.
+
+    The payload fixture sets each feature to its position. Amount, the last, may differ.
+    """
 
     def __init__(self, probability: float) -> None:
         self.probability = probability
 
-    def predict_proba(self, features: pd.DataFrame) -> np.ndarray:
-        assert features.columns.tolist() == FEATURE_COLUMNS
+    def predict_proba(self, features: np.ndarray) -> np.ndarray:
+        assert features.shape == (1, len(FEATURE_COLUMNS))
+        assert features[0, :-1].tolist() == list(range(len(FEATURE_COLUMNS) - 1))
         return np.array([[1 - self.probability, self.probability]])
 
 
@@ -175,4 +178,5 @@ def test_load_model_pins_version_resolved_from_alias(
 
     registry.get_model_version_by_alias.assert_called_once_with("fraud-detector", "champion")
     load.assert_called_once_with("models:/fraud-detector/7")
+    load.return_value.get_booster.return_value.set_param.assert_called_once_with({"nthread": 1})
     assert loaded == LoadedModel(model=load.return_value, version="7")

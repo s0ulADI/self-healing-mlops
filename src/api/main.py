@@ -16,7 +16,7 @@ from typing import Any
 
 import mlflow
 import mlflow.xgboost
-import pandas as pd
+import numpy as np
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
 from mlflow import MlflowClient
@@ -58,6 +58,7 @@ def load_model(settings: Settings) -> LoadedModel:
     version = str(model_version.version)
     # The pyfunc flavor returns class labels only; the native one provides predict_proba.
     model = mlflow.xgboost.load_model(f"models:/{settings.MODEL_NAME}/{version}")
+    model.get_booster().set_param({"nthread": settings.SERVING_N_THREADS})
     logger.info("Loaded %s@%s, version %s", settings.MODEL_NAME, settings.MODEL_ALIAS, version)
     return LoadedModel(model=model, version=version)
 
@@ -121,8 +122,10 @@ def predict(
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "No model is loaded")
 
     features: dict[str, float] = transaction.model_dump()
-    frame = pd.DataFrame([features], columns=FEATURE_COLUMNS)
-    probability = float(loaded.model.predict_proba(frame)[0, 1])
+    # An array, not a DataFrame, which takes several times longer to build and score. It has
+    # no column names, so the order must match the training data.
+    row = np.array([[features[column] for column in FEATURE_COLUMNS]])
+    probability = float(loaded.model.predict_proba(row)[0, 1])
     # Strictly greater, as in XGBClassifier.predict.
     is_fraud = probability > settings.FRAUD_THRESHOLD
     latency_ms = (time.perf_counter() - start) * 1000

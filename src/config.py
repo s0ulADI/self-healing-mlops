@@ -106,6 +106,8 @@ class Settings(BaseSettings):
 
     # Serving. 0.5 matches the cutoff XGBClassifier.predict uses for the training metrics.
     FRAUD_THRESHOLD: float = Field(default=0.5, ge=0, le=1)
+    # XGBoost threads per request. For a single row, starting more costs more than it saves.
+    SERVING_N_THREADS: int = Field(default=1, gt=0)
 
     # MLflow
     MLFLOW_TRACKING_URI: str = "sqlite:///mlflow.db"

@@ -26,7 +26,9 @@
 - With `PROMOTION_MIN_F1_DELTA` at 0, a tie promotes the challenger, so a forced rerun on the same batch can overwrite `previous-champion`.
 - Small batches make the promotion gate noisy; use `--n-samples 2000` with the simulator. Simulated normal rows are sampled from the reference, so scores on them are optimistic.
 - Docker: `docker compose up --build` starts `mlflow`, then `bootstrap` (`src.models.bootstrap`, trains only if the champion or reference is missing), then `api`. `API_PORT` and `MLFLOW_PORT` change the host ports.
+- In Docker, the prediction log is in the `prediction_logs` volume, not in `data/`: appends to a bind mount capped the API at about 35 requests per second. Run the simulator, drift check and retraining inside the `api` container so that they use it.
 - MLflow rejects unknown host names with a 403 that its `/health` does not show; new clients must be added to `--allowed-hosts`.
 - Docker and local runs share `data/` but have separate MLflow registries. Use one or the other: after switching, retrain a baseline with `src.models.train`.
 - Dependencies are not locked, so image builds are not exactly reproducible.
-- Next step: Fill in the `TODO` benchmark numbers in `README.md`.
+- `/predict` scores a NumPy row with one XGBoost thread. The array has no column names, so it is built in `FEATURE_COLUMNS` order. It handles about 230 requests per second with a P95 of 64 ms (20 users); one CPU core is the limit.
+- Next step: All milestones are done. Push to GitHub and check that the first CI run passes.

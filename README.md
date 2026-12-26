@@ -33,21 +33,21 @@ flowchart LR
 
 ## Performance and recovery
 
-<!-- BENCHMARKS: replace every TODO below with the final numbers. -->
+Measured on synthetic data with the Docker stack and the demo below (2,000 drifted transactions). The old champion caught 0 of the 200 drifted frauds.
 
 | Stage | F1 | PR-AUC | Evaluated on |
 |---|---|---|---|
-| Baseline | `TODO` | `TODO` | Original test split |
-| Drifted (old champion) | `TODO` | `TODO` | Shared holdout: original test split + 40% of the drifted batch |
-| Self-healed (new champion) | `TODO` | `TODO` | Same shared holdout |
+| Baseline | 0.607 | 0.688 | Original test split |
+| Drifted (old champion) | 0.246 | 0.244 | Shared holdout: original test split + 40% of the drifted batch |
+| Self-healed (new champion) | 0.900 | 0.950 | Same shared holdout |
 
 | Load test (`/predict`) | Result |
 |---|---|
-| Requests per second | `TODO` |
-| P95 latency | `TODO` |
-| Setup | `TODO` (users, duration, hardware) |
+| Requests per second | 232 |
+| P95 latency | 64 ms |
+| Setup | 20 Locust users for 25 s, one API worker, Docker Desktop on a laptop (Intel i5-13420H) that also ran Locust |
 
-Baseline scores are in the `bootstrap` log; the other two are in the `retrain` run in MLflow. Without `data/raw/creditcard.csv` ([Kaggle](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud)), the pipeline uses synthetic data, and the drift is always simulated.
+The self-healed score is not directly comparable to the baseline, because the holdouts differ. Simulated batches are random, so a rerun gives slightly different scores. Baseline scores are in the `bootstrap` log; the other two are in the `retrain` run in MLflow. Without `data/raw/creditcard.csv` ([Kaggle](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud)), the pipeline uses synthetic data, and the drift is always simulated.
 
 ## Quickstart
 
@@ -60,7 +60,7 @@ docker compose up --build
 - API docs: http://localhost:8000/docs
 - MLflow: http://localhost:5000
 
-If a port is taken, set `API_PORT` or `MLFLOW_PORT`. The stack shares `data/` with your local checkout, and its first start trains a new baseline there.
+If a port is taken, set `API_PORT` or `MLFLOW_PORT`. The stack shares `data/` with your local checkout, and its first start trains a new baseline there. The prediction log is kept in a Docker volume, because appending to a bind mount is slow on Docker Desktop.
 
 ## Watch it heal
 
