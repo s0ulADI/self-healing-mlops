@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     REPORTS_DIR: Path = _under("PROJECT_ROOT", "reports")
     RAW_DATA_PATH: Path = _under("RAW_DATA_DIR", "creditcard.csv")
     REFERENCE_DATA_PATH: Path = _under("REFERENCE_DATA_DIR", "reference.parquet")
+    PREDICTIONS_LOG_PATH: Path = _under("PRODUCTION_DATA_DIR", "predictions.jsonl")
 
     # Data split and monitoring
     RANDOM_SEED: int = 42
@@ -62,6 +63,9 @@ class Settings(BaseSettings):
     XGB_LEARNING_RATE: float = Field(default=0.1, gt=0)
     XGB_SUBSAMPLE: float = Field(default=0.9, gt=0, le=1)
     XGB_COLSAMPLE_BYTREE: float = Field(default=0.9, gt=0, le=1)
+
+    # Serving. 0.5 matches the cutoff XGBClassifier.predict uses for the training metrics.
+    FRAUD_THRESHOLD: float = Field(default=0.5, ge=0, le=1)
 
     # MLflow
     MLFLOW_TRACKING_URI: str = "sqlite:///mlflow.db"
