@@ -4,6 +4,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
+from src.config import get_settings
 from src.data.preprocess import FEATURE_COLUMNS
 
 NON_NEGATIVE_FEATURES: frozenset[str] = frozenset({"Time", "Amount"})
@@ -32,6 +33,31 @@ class PredictionResponse(BaseModel):
 
     is_fraud: bool
     fraud_probability: float = Field(ge=0, le=1)
+    model_version: str
+    latency_ms: float = Field(ge=0)
+
+
+class BatchRequest(BaseModel):
+    """Transactions to score in one request."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    transactions: list[TransactionRequest] = Field(  # type: ignore[valid-type]
+        min_length=1, max_length=get_settings().API_MAX_BATCH_ROWS
+    )
+
+
+class BatchPrediction(BaseModel):
+    """Fraud prediction for one transaction of a batch."""
+
+    is_fraud: bool
+    fraud_probability: float = Field(ge=0, le=1)
+
+
+class BatchPredictionResponse(BaseModel):
+    """Predictions in the order of the request, all made by the same model version."""
+
+    predictions: list[BatchPrediction]
     model_version: str
     latency_ms: float = Field(ge=0)
 

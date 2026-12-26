@@ -8,6 +8,7 @@ A production-grade, self-healing MLOps pipeline for tabular fraud detection. Ser
 - `src/data/`: Data loading, validation, and preprocessing only.
 - `src/models/`: Training, evaluation, and MLflow Model Registry promotion.
 - `src/api/`: FastAPI app and Pydantic schemas; loads production model from MLflow Registry (`models:/fraud-detector@champion`).
+- `src/ui/`: Streamlit dashboard; `client.py` holds the logic, `app.py` only renders.
 - `src/monitoring/`: Evidently drift checks and synthetic traffic simulation.
 - `tests/`: Mirror `src/` structure. Every new module requires unit tests.
 

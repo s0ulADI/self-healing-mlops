@@ -140,7 +140,10 @@ def detect_drift(settings: Settings | None = None) -> DriftResult:
     )
     for path in (result.report_html_path, result.report_json_path):
         path.parent.mkdir(parents=True, exist_ok=True)
-    snapshot.save_html(str(result.report_html_path))
+    # Saved under a temporary name first, so that the dashboard never reads a partial report.
+    temporary_html = result.report_html_path.with_suffix(".tmp.html")
+    snapshot.save_html(str(temporary_html))
+    temporary_html.replace(result.report_html_path)
     summary = {
         "timestamp": datetime.now(UTC).isoformat(),
         "drift_detected": result.drift_detected,
@@ -152,7 +155,9 @@ def detect_drift(settings: Settings | None = None) -> DriftResult:
         "p_value_threshold": settings.DRIFT_P_VALUE_THRESHOLD,
         "column_p_values": p_values,
     }
-    result.report_json_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    temporary_json = result.report_json_path.with_suffix(".tmp.json")
+    temporary_json.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    temporary_json.replace(result.report_json_path)
     return result
 
 

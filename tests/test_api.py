@@ -27,9 +27,9 @@ class FakeModel:
         self.probability = probability
 
     def predict_proba(self, features: np.ndarray) -> np.ndarray:
-        assert features.shape == (1, len(FEATURE_COLUMNS))
-        assert features[0, :-1].tolist() == list(range(len(FEATURE_COLUMNS) - 1))
-        return np.array([[1 - self.probability, self.probability]])
+        assert features.shape[1] == len(FEATURE_COLUMNS)
+        assert (features[:, :-1] == np.arange(len(FEATURE_COLUMNS) - 1)).all()
+        return np.tile([1 - self.probability, self.probability], (len(features), 1))
 
 
 @pytest.fixture
@@ -135,6 +135,75 @@ def test_predictions_are_appended_to_log(
     assert first["fraud_probability"] == pytest.approx(0.9)
     assert first["model_version"] == "1"
     assert datetime.fromisoformat(first["timestamp"]).utcoffset() == timedelta(0)
+
+
+def test_batch_is_scored_and_logged_in_order(
+    loader: MagicMock, payload: dict[str, float], settings: Settings
+) -> None:
+    class AmountModel(FakeModel):
+        """Uses the amount as the fraud probability, to tell the rows apart."""
+
+        def predict_proba(self, features: np.ndarray) -> np.ndarray:
+            super().predict_proba(features)
+            return np.column_stack([1 - features[:, -1], features[:, -1]])
+
+    loader.return_value = LoadedModel(model=AmountModel(0), version="1")
+    amounts = [0.9, 0.1, 0.5]
+    with TestClient(app) as client:
+        response = client.post(
+            "/predict/batch",
+            json={"transactions": [payload | {"Amount": amount} for amount in amounts]},
+        )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["model_version"] == "1"
+    assert body["predictions"] == [
+        {"is_fraud": True, "fraud_probability": 0.9},
+        {"is_fraud": False, "fraud_probability": 0.1},
+        {"is_fraud": False, "fraud_probability": 0.5},
+    ]
+    lines = settings.PREDICTIONS_LOG_PATH.read_text(encoding="utf-8").splitlines()
+    records = [json.loads(line) for line in lines]
+    assert [record["features"]["Amount"] for record in records] == amounts
+    assert [record["is_fraud"] for record in records] == [True, False, False]
+    # Same fields as a single prediction, so that the drift check can read both.
+    assert set(records[0]) == {
+        "timestamp",
+        "model_version",
+        "is_fraud",
+        "fraud_probability",
+        "features",
+    }
+
+
+def test_batch_size_is_limited(
+    client: TestClient, payload: dict[str, float], settings: Settings
+) -> None:
+    limit = settings.API_MAX_BATCH_ROWS
+    accepted = client.post("/predict/batch", json={"transactions": [payload] * limit})
+    assert len(accepted.json()["predictions"]) == limit == 5_000
+    settings.PREDICTIONS_LOG_PATH.unlink()
+    for size in (0, limit + 1):
+        rejected = client.post("/predict/batch", json={"transactions": [payload] * size})
+        assert rejected.status_code == 422
+    assert not settings.PREDICTIONS_LOG_PATH.exists()
+
+
+def test_batch_with_one_bad_row_is_rejected(
+    client: TestClient, payload: dict[str, float], settings: Settings
+) -> None:
+    rows = [payload, payload | {"Amount": -1.0}]
+    response = client.post("/predict/batch", json={"transactions": rows})
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "transactions", 1, "Amount"]
+    assert not settings.PREDICTIONS_LOG_PATH.exists()
+
+
+def test_batch_without_model_is_unavailable(loader: MagicMock, payload: dict[str, float]) -> None:
+    loader.side_effect = RuntimeError("registry unavailable")
+    with TestClient(app) as client:
+        response = client.post("/predict/batch", json={"transactions": [payload]})
+    assert response.status_code == 503
 
 
 def test_reload_swaps_model(

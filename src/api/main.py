@@ -23,6 +23,9 @@ from mlflow import MlflowClient
 from xgboost import XGBClassifier
 
 from src.api.schemas import (
+    BatchPrediction,
+    BatchPredictionResponse,
+    BatchRequest,
     HealthResponse,
     PredictionResponse,
     ReloadResponse,
@@ -63,19 +66,57 @@ def load_model(settings: Settings) -> LoadedModel:
     return LoadedModel(model=model, version=version)
 
 
-def append_prediction(path: Path, record: dict[str, Any]) -> None:
-    """Append a record to the JSONL prediction log.
+def append_predictions(path: Path, records: list[dict[str, Any]]) -> None:
+    """Append records to the JSONL prediction log in a single write.
 
     Runs after the response is sent, so a write error is logged rather than raised.
     """
-    line = json.dumps(record) + "\n"
+    lines = "".join(json.dumps(record) + "\n" for record in records)
     try:
         with _log_lock:
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("a", encoding="utf-8") as file:
-                file.write(line)
+                file.write(lines)
     except OSError:
-        logger.exception("Could not write prediction to %s", path)
+        logger.exception("Could not write %d predictions to %s", len(records), path)
+
+
+def get_loaded_model(request: Request) -> LoadedModel:
+    """Return the model being served, or answer 503 if there is none.
+
+    Call this once per request: a concurrent reload must not change the model halfway.
+    """
+    loaded: LoadedModel | None = request.app.state.loaded_model
+    if loaded is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "No model is loaded")
+    return loaded
+
+
+def score(model: XGBClassifier, rows: list[dict[str, float]]) -> list[float]:
+    """Return the fraud probability of each row.
+
+    The rows are passed as an array, not a DataFrame, which takes several times longer to
+    build and score. It has no column names, so the order must match the training data.
+    """
+    values = np.array([[row[column] for column in FEATURE_COLUMNS] for row in rows])
+    return model.predict_proba(values)[:, 1].tolist()
+
+
+def build_records(
+    rows: list[dict[str, float]], probabilities: list[float], flags: list[bool], version: str
+) -> list[dict[str, Any]]:
+    """Return the log records of scored rows."""
+    timestamp = datetime.now(UTC).isoformat()
+    return [
+        {
+            "timestamp": timestamp,
+            "model_version": version,
+            "is_fraud": is_fraud,
+            "fraud_probability": probability,
+            "features": features,
+        }
+        for features, probability, is_fraud in zip(rows, probabilities, flags, strict=True)
+    ]
 
 
 @asynccontextmanager
@@ -116,34 +157,51 @@ def predict(
     """Score a transaction and log it for drift monitoring."""
     start = time.perf_counter()
     settings: Settings = request.app.state.settings
-    # Read once: a concurrent reload must not change the model mid-request.
-    loaded: LoadedModel | None = request.app.state.loaded_model
-    if loaded is None:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "No model is loaded")
+    loaded = get_loaded_model(request)
 
     features: dict[str, float] = transaction.model_dump()
-    # An array, not a DataFrame, which takes several times longer to build and score. It has
-    # no column names, so the order must match the training data.
-    row = np.array([[features[column] for column in FEATURE_COLUMNS]])
-    probability = float(loaded.model.predict_proba(row)[0, 1])
+    probability = score(loaded.model, [features])[0]
     # Strictly greater, as in XGBClassifier.predict.
     is_fraud = probability > settings.FRAUD_THRESHOLD
     latency_ms = (time.perf_counter() - start) * 1000
 
     background_tasks.add_task(
-        append_prediction,
+        append_predictions,
         settings.PREDICTIONS_LOG_PATH,
-        {
-            "timestamp": datetime.now(UTC).isoformat(),
-            "model_version": loaded.version,
-            "is_fraud": is_fraud,
-            "fraud_probability": probability,
-            "features": features,
-        },
+        build_records([features], [probability], [is_fraud], loaded.version),
     )
     return PredictionResponse(
         is_fraud=is_fraud,
         fraud_probability=probability,
+        model_version=loaded.version,
+        latency_ms=latency_ms,
+    )
+
+
+@app.post("/predict/batch")
+def predict_batch(
+    batch: BatchRequest, request: Request, background_tasks: BackgroundTasks
+) -> BatchPredictionResponse:
+    """Score many transactions at once and log them for drift monitoring."""
+    start = time.perf_counter()
+    settings: Settings = request.app.state.settings
+    loaded = get_loaded_model(request)
+
+    rows = [transaction.model_dump() for transaction in batch.transactions]
+    probabilities = score(loaded.model, rows)
+    flags = [probability > settings.FRAUD_THRESHOLD for probability in probabilities]
+    latency_ms = (time.perf_counter() - start) * 1000
+
+    background_tasks.add_task(
+        append_predictions,
+        settings.PREDICTIONS_LOG_PATH,
+        build_records(rows, probabilities, flags, loaded.version),
+    )
+    return BatchPredictionResponse(
+        predictions=[
+            BatchPrediction(is_fraud=is_fraud, fraud_probability=probability)
+            for is_fraud, probability in zip(flags, probabilities, strict=True)
+        ],
         model_version=loaded.version,
         latency_ms=latency_ms,
     )

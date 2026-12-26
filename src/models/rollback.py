@@ -29,10 +29,12 @@ logger = logging.getLogger(__name__)
 # be trained on right after it.
 CHECKED_BATCH_TAG = "rollback_checked_batch"
 ROLLED_BACK_TAG = "rolled_back"
+# Set on the champion to ask the healer for a rollback.
+REQUESTED_TAG = "rollback_requested"
 
 
 class RollbackError(RuntimeError):
-    """A forced rollback is not possible."""
+    """A forced or requested rollback is not possible."""
 
 
 @dataclass(frozen=True)
@@ -115,13 +117,43 @@ def compare(
     return champion_f1, previous_f1
 
 
+def request_rollback(settings: Settings) -> str:
+    """Ask the healer to roll back the current champion, and return its version.
+
+    The healer does the work, because two processes changing the aliases and data at the same
+    time could mix them up. The request is void if another model is promoted first.
+
+    Raises:
+        RollbackError: If there is nothing to roll back to.
+    """
+    champion = find_alias_version(settings, settings.MODEL_ALIAS)
+    if champion is None or not find_alias_version(settings, settings.PREVIOUS_CHAMPION_ALIAS):
+        raise RollbackError("There is no previous champion to return to")
+    if not settings.PREVIOUS_REFERENCE_DATA_PATH.exists():
+        raise RollbackError("The data of the previous champion was not backed up")
+    MlflowClient(tracking_uri=settings.MLFLOW_TRACKING_URI).set_model_version_tag(
+        settings.MODEL_NAME, champion, REQUESTED_TAG, "true"
+    )
+    return champion
+
+
+def rollback_requested(settings: Settings) -> bool:
+    """Return whether a rollback of the current champion was requested and is possible."""
+    champion = find_alias_version(settings, settings.MODEL_ALIAS)
+    if champion is None or not find_alias_version(settings, settings.PREVIOUS_CHAMPION_ALIAS):
+        return False
+    client = MlflowClient(tracking_uri=settings.MLFLOW_TRACKING_URI)
+    tags = client.get_model_version(settings.MODEL_NAME, champion).tags
+    return REQUESTED_TAG in tags and settings.PREVIOUS_REFERENCE_DATA_PATH.exists()
+
+
 def check_rollback(
     settings: Settings | None = None, force: bool = False, notify_api: bool = False
 ) -> RollbackResult:
     """Compare the champion with its predecessor on fresh labels, and roll back if it is worse.
 
-    Each labeled batch is compared once. ``force`` rolls back without a comparison. An
-    interrupted rollback is finished first.
+    Each labeled batch is compared once. ``force`` or a request rolls back without a
+    comparison. An interrupted rollback is finished first.
 
     Raises:
         RollbackError: If ``force`` is set and there is nothing to roll back to.
@@ -156,7 +188,8 @@ def check_rollback(
 
     champion_f1: float | None = None
     previous_f1: float | None = None
-    if not force:
+    requested = REQUESTED_TAG in tags
+    if not force and not requested:
         if not settings.LABELED_BATCH_PATH.exists():
             return skip("no labeled batch")
         batch = pd.read_parquet(settings.LABELED_BATCH_PATH, columns=ALL_COLUMNS)
@@ -189,7 +222,7 @@ def check_rollback(
     logger.warning("Rolled back from version %s to version %s", champion, previous)
     return RollbackResult(
         rolled_back=True,
-        reason="forced" if force else "the champion is worse on fresh labels",
+        reason="forced" if force else "requested" if requested else "worse on fresh labels",
         champion_f1=champion_f1,
         previous_f1=previous_f1,
         api_reloaded=api_reloaded,

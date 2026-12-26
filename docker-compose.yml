@@ -86,6 +86,37 @@ services:
     # Leaves time to finish a retraining run.
     stop_grace_period: 2m
 
+  # Dashboard. Its buttons need no login, so like the other ports, it is on localhost only.
+  ui:
+    <<: *app
+    command: streamlit run src/ui/app.py --server.port 8501 --server.address 0.0.0.0
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      API_URL: http://api:8000
+      # Fail fast, so that the page can say that MLflow is down instead of hanging.
+      MLFLOW_HTTP_REQUEST_MAX_RETRIES: 1
+      MLFLOW_HTTP_REQUEST_TIMEOUT: 10
+      STREAMLIT_SERVER_HEADLESS: "true"
+      STREAMLIT_BROWSER_GATHER_USAGE_STATS: "false"
+      # Without an address, Streamlit asks an outside service for the public IP at startup.
+      STREAMLIT_BROWSER_SERVER_ADDRESS: localhost
+      STREAMLIT_SERVER_FILE_WATCHER_TYPE: none
+      STREAMLIT_CLIENT_TOOLBAR_MODE: viewer
+    volumes:
+      - ./data:/app/data
+      - ./reports:/app/reports
+    ports:
+      - "127.0.0.1:${UI_PORT:-8501}:8501"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8501/_stcore/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
 networks:
   mlops:
 

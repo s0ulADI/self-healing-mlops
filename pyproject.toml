@@ -20,6 +20,8 @@ dependencies = [
     "pydantic-settings>=2.5.0",
     "evidently>=0.7.0",
     "requests>=2.32.0",
+    "streamlit>=1.69.0",
+    "plotly>=5.24.0",
 ]
 
 [project.optional-dependencies]

@@ -8,6 +8,7 @@ import argparse
 import logging
 import signal
 import sys
+import time
 from collections.abc import Sequence
 from threading import Event
 
@@ -15,7 +16,7 @@ import requests
 
 from src.config import Settings, get_settings
 from src.models.retrain import RetrainError, get_champion_version, notify_reload, retrain
-from src.models.rollback import check_rollback
+from src.models.rollback import check_rollback, rollback_requested
 from src.monitoring.drift import DriftCheckError
 
 logger = logging.getLogger(__name__)
@@ -72,12 +73,26 @@ def run_cycle(settings: Settings) -> None:
     sync_api(settings)
 
 
+def wait_for_next_cycle(settings: Settings, stop: Event) -> None:
+    """Wait for the check interval, or until a rollback is requested or ``stop`` is set."""
+    deadline = time.monotonic() + settings.HEAL_INTERVAL_SECONDS
+    while (remaining := deadline - time.monotonic()) > 0:
+        if stop.wait(min(remaining, settings.HEAL_POLL_SECONDS)):
+            return
+        try:
+            if rollback_requested(settings):
+                logger.info("A rollback was requested")
+                return
+        except Exception as error:
+            logger.warning("Could not look for rollback requests: %s", error)
+
+
 def run_forever(settings: Settings, stop: Event) -> None:
     """Run cycles until ``stop`` is set."""
     logger.info("Checking for drift every %g seconds", settings.HEAL_INTERVAL_SECONDS)
     while not stop.is_set():
         run_cycle(settings)
-        stop.wait(settings.HEAL_INTERVAL_SECONDS)
+        wait_for_next_cycle(settings, stop)
     logger.info("Stopped")
 
 

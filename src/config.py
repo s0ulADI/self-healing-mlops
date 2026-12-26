@@ -67,6 +67,8 @@ class Settings(BaseSettings):
     # Larger references are sampled. More rows make the check slower, not more accurate.
     DRIFT_REFERENCE_ROWS: int = Field(default=20_000, gt=0)
     HEAL_INTERVAL_SECONDS: float = Field(default=300.0, gt=0)
+    # How often the healer looks for a requested rollback between two checks.
+    HEAL_POLL_SECONDS: float = Field(default=5.0, gt=0)
 
     # Synthetic fallback dataset, used when RAW_DATA_PATH does not exist
     SYNTHETIC_N_ROWS: int = Field(default=20_000, gt=0)
@@ -88,6 +90,13 @@ class Settings(BaseSettings):
     API_URL: str = "http://127.0.0.1:8000"
     API_TIMEOUT_SECONDS: float = Field(default=10.0, gt=0)
     SIMULATOR_N_SAMPLES: int = Field(default=300, gt=0)
+
+    # Dashboard
+    UI_REFRESH_SECONDS: float = Field(default=10.0, gt=0)
+    UI_MAX_VERSIONS: int = Field(default=15, gt=0)
+    UI_SAMPLE_ROWS: int = Field(default=500, gt=0)
+    UI_SAMPLE_FRAUD_ROWS: int = Field(default=25, gt=0)
+    UI_SIMULATION_ROWS: int = Field(default=2_000, gt=0)
 
     # Simulated drift. Shifts are in standard deviations of the reference column.
     SIMULATOR_DRIFT_COLUMNS: list[str] = [
@@ -123,6 +132,7 @@ class Settings(BaseSettings):
     FRAUD_THRESHOLD: float = Field(default=0.5, ge=0, le=1)
     # XGBoost threads per request. For a single row, starting more costs more than it saves.
     SERVING_N_THREADS: int = Field(default=1, gt=0)
+    API_MAX_BATCH_ROWS: int = Field(default=5_000, gt=0)
 
     # MLflow
     MLFLOW_TRACKING_URI: str = "sqlite:///mlflow.db"

@@ -12,7 +12,13 @@ from src.data.preprocess import TARGET_COLUMN
 from src.models import rollback as rollback_module
 from src.models.registry import find_alias_version
 from src.models.retrain import retrain
-from src.models.rollback import RollbackError, RollbackResult, check_rollback
+from src.models.rollback import (
+    RollbackError,
+    RollbackResult,
+    check_rollback,
+    request_rollback,
+    rollback_requested,
+)
 from src.monitoring.simulator import build_batch
 from tests.test_retrain import MODEL, save_traffic, set_drift, set_f1_scores
 
@@ -223,12 +229,35 @@ def test_existing_training_history_is_restored(
     pd.testing.assert_frame_equal(pd.read_parquet(promoted.TRAINING_HISTORY_PATH), history)
 
 
+def test_requested_rollback_needs_no_new_labels(
+    promoted: Settings, original_reference: pd.DataFrame
+) -> None:
+    assert not rollback_requested(promoted)
+    assert request_rollback(promoted) == "2"
+    assert rollback_requested(promoted)
+    # Only requested so far: the caller must not change anything itself.
+    assert aliases(promoted) == ("2", "1")
+
+    result = check_rollback(promoted)
+    assert (result.rolled_back, result.reason) == (True, "requested")
+    assert_rolled_back(promoted, original_reference)
+    assert not rollback_requested(promoted)
+
+
+def test_impossible_rollback_cannot_be_requested(trained: Settings) -> None:
+    with pytest.raises(RollbackError, match="no previous champion"):
+        request_rollback(trained)
+    assert not rollback_requested(trained)
+
+
 def test_missing_backup_prevents_rollback(promoted: Settings) -> None:
     save_labels(promoted)
     promoted.PREVIOUS_REFERENCE_DATA_PATH.unlink()
     assert "not backed up" in check_rollback(promoted).reason
     with pytest.raises(RollbackError, match="not backed up"):
         check_rollback(promoted, force=True)
+    with pytest.raises(RollbackError, match="not backed up"):
+        request_rollback(promoted)
     assert aliases(promoted) == ("2", "1")
 
 

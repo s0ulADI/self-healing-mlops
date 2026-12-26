@@ -31,9 +31,9 @@ flowchart LR
 - **Zero-downtime hot reload:** `/reload` swaps the model in memory. If loading fails, the current model keeps serving.
 - **Automatic rollback:** when new labels arrive, the champion is compared with `@previous-champion`. If it is clearly worse, the alias, drift reference and training history all go back, and the API reloads at once. An interrupted rollback is finished at the next check.
 - **Drift that clears:** after a promotion, the new traffic becomes the drift reference, so the same shift does not trigger retraining forever.
-- **One-command stack:** Docker Compose starts MLflow, trains the first model if there is none, and then starts the API and the healer.
+- **One-command stack:** Docker Compose starts MLflow, trains the first model if there is none, and then starts the API, the healer and the dashboard.
 
-**Stack:** Python 3.11, XGBoost, FastAPI, MLflow, Evidently AI, Docker Compose, GitHub Actions, Locust
+**Stack:** Python 3.11, XGBoost, FastAPI, Streamlit, MLflow, Evidently AI, Docker Compose, GitHub Actions, Locust
 
 ## Performance and recovery
 
@@ -66,10 +66,22 @@ For real data, download `creditcard.csv` from [Kaggle](https://www.kaggle.com/da
 docker compose up --build
 ```
 
+- Dashboard: http://127.0.0.1:8501
 - API docs: http://localhost:8000/docs
 - MLflow: http://localhost:5000
 
-If a port is taken, set `API_PORT` or `MLFLOW_PORT`. The stack shares `data/` with your local checkout, and its first start trains a new baseline there. The prediction log is kept in a Docker volume, because appending to a bind mount is slow on Docker Desktop.
+If a port is taken, set `API_PORT`, `MLFLOW_PORT` or `UI_PORT`. The stack shares `data/` with your local checkout, and its first start trains a new baseline there. The prediction log is kept in a Docker volume, because appending to a bind mount is slow on Docker Desktop.
+
+## Dashboard
+
+The Streamlit dashboard at http://127.0.0.1:8501 runs the demos below without a terminal:
+
+- **Overview:** what the API is serving, and how each model version compared with the champion at the time. Rolled-back versions are marked.
+- **Upload & Predict:** score up to 5,000 transactions from a CSV or Parquet file, see what was flagged, and download the results.
+- **Drift Report:** the latest drift check and the full Evidently report.
+- **Demo Controls:** send normal, drifted or wrongly labeled traffic, and request a rollback.
+
+A rollback button that acts by itself could collide with the healer. It leaves a request in MLflow instead, and the healer carries it out, usually within seconds.
 
 ## Watch it heal
 
@@ -116,7 +128,7 @@ In a test run on the Kaggle data, with a check every 30 seconds:
 | Correct labels arrive | 0.078 | 0.386 (old model) |
 | Healed model, after the rollback | 0.898 | 0.569 (old model) |
 
-The API stopped serving the bad model 15 seconds after the correct traffic ended, and served the healed one after 84 seconds. To roll back by hand, stop the healer and run `docker compose exec api python -m src.models.rollback --force --notify-api`.
+The API stopped serving the bad model 15 seconds after the correct traffic ended, and served the healed one after 84 seconds. To roll back by hand, use the dashboard, or stop the healer and run `docker compose exec api python -m src.models.rollback --force --notify-api`.
 
 ## Load test
 
@@ -140,7 +152,7 @@ pytest -v
 ## Limitations
 
 - The transactions are real, but the drift and the new fraud pattern are simulated.
-- Neither the API nor MLflow has authentication, so Compose publishes both on localhost only.
+- The API, MLflow and the dashboard have no authentication, so Compose publishes them on localhost only.
 - The API runs one worker, because the prediction log and the loaded model belong to one process.
 - Labels are simulated and arrive with the traffic. Real fraud labels can take weeks, and the healer waits for them.
 - Rollback goes back one version, and only correct labels can trigger it. While a labeling bug lasts, a bad model looks good.

@@ -131,8 +131,20 @@ def test_loop_repeats_until_stopped(settings: Settings, monkeypatch: pytest.Monk
             stop.set()
 
     monkeypatch.setattr(healer, "run_cycle", run_cycle)
+    monkeypatch.setattr(healer, "rollback_requested", lambda settings: False)
     healer.run_forever(settings.model_copy(update={"HEAL_INTERVAL_SECONDS": 0.001}), stop)
     assert len(cycles) == 3
+
+
+def test_requested_rollback_ends_the_wait_early(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An outage while looking for requests must not end the loop.
+    requested = MagicMock(side_effect=[False, RuntimeError("registry unavailable"), True])
+    monkeypatch.setattr(healer, "rollback_requested", requested)
+    fast = settings.model_copy(update={"HEAL_INTERVAL_SECONDS": 60, "HEAL_POLL_SECONDS": 0.001})
+    healer.wait_for_next_cycle(fast, Event())
+    assert requested.call_count == 3
 
 
 def test_once_runs_a_single_cycle(settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
