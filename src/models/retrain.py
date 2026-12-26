@@ -26,8 +26,6 @@ from src.config import Settings, get_settings
 from src.data.preprocess import (
     FEATURE_COLUMNS,
     TARGET_COLUMN,
-    load_data,
-    split_data,
     validate_schema,
     write_parquet,
 )
@@ -102,13 +100,15 @@ def build_datasets(settings: Settings) -> RetrainData:
     """Build the challenger's training set and a holdout that neither model has seen.
 
     The champion was trained on the history (at first, the reference data), so no holdout
-    rows come from there. The holdout is the original test split plus part of the labeled
-    batch. Both splits are seeded: repeating a run on the same batch holds out the same rows.
+    rows come from there. The holdout is the test split of the baseline plus part of the
+    labeled batch, split with a seed: repeating a run on the same batch holds out the same rows.
     """
     history_path = settings.TRAINING_HISTORY_PATH
     if not history_path.exists():
         history_path = settings.REFERENCE_DATA_PATH
-    history = _load_labeled(history_path, "run python -m src.models.train first")
+    train_hint = "run python -m src.models.train first"
+    history = _load_labeled(history_path, train_hint)
+    test = _load_labeled(settings.TEST_DATA_PATH, train_hint)
     batch = _load_labeled(
         settings.LABELED_BATCH_PATH, "run python -m src.monitoring.simulator first"
     )
@@ -122,11 +122,9 @@ def build_datasets(settings: Settings) -> RetrainData:
     except ValueError as error:
         raise RetrainError(f"The labeled batch is too small to split: {error}") from error
 
-    original, _ = load_data(settings)
-    _, original_test = split_data(original, settings)
     # Without deduplication, repeating a run on the same batch would add its rows twice.
     train = pd.concat([history, batch_train]).drop_duplicates(ignore_index=True)
-    holdout = pd.concat([original_test, batch_holdout], ignore_index=True)
+    holdout = pd.concat([test, batch_holdout], ignore_index=True)
     return RetrainData(train=train, holdout=holdout, batch=batch)
 
 

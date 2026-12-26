@@ -1,4 +1,4 @@
-"""Train the first champion if there is none, so that a new deployment can start serving.
+"""Train a first champion if needed, so that a new deployment can start serving.
 
 Run with ``python -m src.models.bootstrap``. Safe to run on every start.
 """
@@ -10,6 +10,7 @@ from mlflow import MlflowClient
 from mlflow.exceptions import MlflowException
 
 from src.config import Settings, get_settings
+from src.data.preprocess import baseline_is_current
 from src.models.train import train_and_register
 
 logger = logging.getLogger(__name__)
@@ -35,20 +36,21 @@ def champion_exists(settings: Settings) -> bool:
 
 
 def bootstrap(settings: Settings | None = None) -> bool:
-    """Train a baseline if the champion or the reference data is missing.
+    """Train a baseline if there is no champion or the baseline data is not current.
 
-    Returns whether a model was trained.
+    Baseline data is not current if files are missing, or if it is synthetic and
+    creditcard.csv has been added since. Returns whether a model was trained.
     """
     settings = settings or get_settings()
     has_champion = champion_exists(settings)
-    has_reference = settings.REFERENCE_DATA_PATH.exists()
-    if has_champion and has_reference:
-        logger.info("Champion and reference data found; nothing to do")
+    is_current = baseline_is_current(settings)
+    if has_champion and is_current:
+        logger.info("Champion and current baseline data found; nothing to do")
         return False
     logger.info(
-        "Training a baseline (champion found: %s, reference data found: %s)",
+        "Training a baseline (champion found: %s, baseline data current: %s)",
         has_champion,
-        has_reference,
+        is_current,
     )
     train_and_register(settings)
     return True

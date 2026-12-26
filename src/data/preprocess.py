@@ -1,4 +1,4 @@
-"""Load, validate and split the fraud dataset, and save the drift reference data."""
+"""Load, validate and split the fraud dataset, and save the splits as the baseline."""
 
 import logging
 from dataclasses import dataclass
@@ -22,10 +22,14 @@ DataSource = Literal["creditcard_csv", "synthetic"]
 
 @dataclass(frozen=True)
 class PreparedData:
-    """Train and test splits (features + target) and where the rows came from."""
+    """The splits (features + target) and where the rows came from.
+
+    The replay split is never trained or tested on; the simulator sends it as live traffic.
+    """
 
     train: pd.DataFrame
     test: pd.DataFrame
+    replay: pd.DataFrame
     source: DataSource
 
 
@@ -74,7 +78,10 @@ def validate_schema(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def load_data(settings: Settings) -> tuple[pd.DataFrame, DataSource]:
-    """Load creditcard.csv, or generate synthetic data if the file does not exist."""
+    """Load creditcard.csv, or generate synthetic data if the file does not exist.
+
+    Duplicate rows are dropped, so that no row can end up in more than one split.
+    """
     source: DataSource
     if settings.RAW_DATA_PATH.exists():
         logger.info("Loading raw data from %s", settings.RAW_DATA_PATH)
@@ -82,18 +89,31 @@ def load_data(settings: Settings) -> tuple[pd.DataFrame, DataSource]:
     else:
         logger.warning("%s not found; generating synthetic data", settings.RAW_DATA_PATH)
         df, source = generate_synthetic_data(settings), "synthetic"
-    return validate_schema(df), source
+    unique = validate_schema(df).drop_duplicates(ignore_index=True)
+    if len(unique) < len(df):
+        logger.info("Dropped %d duplicate rows", len(df) - len(unique))
+    return unique, source
 
 
-def split_data(df: pd.DataFrame, settings: Settings) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Split into train and test sets with the same fraud rate."""
-    train, test = train_test_split(
-        df,
-        test_size=settings.TEST_SIZE,
-        random_state=settings.RANDOM_SEED,
-        stratify=df[TARGET_COLUMN],
+def split_data(
+    df: pd.DataFrame, settings: Settings
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Split into train, test and replay sets with the same fraud rate."""
+    held_out = settings.TEST_SIZE + settings.REPLAY_SIZE
+    train, rest = train_test_split(
+        df, test_size=held_out, random_state=settings.RANDOM_SEED, stratify=df[TARGET_COLUMN]
     )
-    return train.reset_index(drop=True), test.reset_index(drop=True)
+    test, replay = train_test_split(
+        rest,
+        test_size=settings.REPLAY_SIZE / held_out,
+        random_state=settings.RANDOM_SEED,
+        stratify=rest[TARGET_COLUMN],
+    )
+    return (
+        train.reset_index(drop=True),
+        test.reset_index(drop=True),
+        replay.reset_index(drop=True),
+    )
 
 
 def write_parquet(data: pd.DataFrame, path: Path) -> None:
@@ -105,17 +125,41 @@ def write_parquet(data: pd.DataFrame, path: Path) -> None:
 
 
 def prepare_data(settings: Settings | None = None) -> PreparedData:
-    """Load and split the data, and save the training split as the drift reference.
+    """Load and split the data, and save the splits as a fresh baseline.
 
-    Deletes the training history of earlier retraining runs: this is a fresh baseline.
+    The training split becomes the drift reference. The training history of earlier
+    retraining runs is deleted.
     """
     settings = settings or get_settings()
     settings.ensure_directories()
 
     df, source = load_data(settings)
-    train, test = split_data(df, settings)
+    train, test, replay = split_data(df, settings)
 
+    # Written last: without it, bootstrap treats the baseline as incomplete.
+    settings.BASELINE_SOURCE_PATH.unlink(missing_ok=True)
     write_parquet(train, settings.REFERENCE_DATA_PATH)
+    write_parquet(test, settings.TEST_DATA_PATH)
+    write_parquet(replay, settings.REPLAY_DATA_PATH)
     settings.TRAINING_HISTORY_PATH.unlink(missing_ok=True)
-    logger.info("Saved %d reference rows to %s", len(train), settings.REFERENCE_DATA_PATH)
-    return PreparedData(train=train, test=test, source=source)
+    settings.BASELINE_SOURCE_PATH.write_text(source, encoding="utf-8")
+    logger.info(
+        "Saved a %s baseline: %d train, %d test and %d replay rows",
+        source,
+        len(train),
+        len(test),
+        len(replay),
+    )
+    return PreparedData(train=train, test=test, replay=replay, source=source)
+
+
+def baseline_is_current(settings: Settings) -> bool:
+    """Return whether the baseline is complete and uses the real data if it is available.
+
+    Without creditcard.csv, a baseline made from it earlier stays valid.
+    """
+    paths = (settings.REFERENCE_DATA_PATH, settings.TEST_DATA_PATH, settings.REPLAY_DATA_PATH)
+    if not all(path.exists() for path in (*paths, settings.BASELINE_SOURCE_PATH)):
+        return False
+    source = settings.BASELINE_SOURCE_PATH.read_text(encoding="utf-8")
+    return source == "creditcard_csv" or not settings.RAW_DATA_PATH.exists()

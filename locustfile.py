@@ -9,10 +9,11 @@ import random
 from locust import HttpUser, between, task
 
 from src.config import get_settings
-from src.data.preprocess import FEATURE_COLUMNS, generate_synthetic_data
+from src.data.preprocess import FEATURE_COLUMNS
+from src.monitoring.simulator import load_source_rows
 
-PAYLOADS: list[dict[str, float]] = generate_synthetic_data(get_settings())[FEATURE_COLUMNS].to_dict(
-    orient="records"
+PAYLOADS: list[dict[str, float]] = (
+    load_source_rows(get_settings())[FEATURE_COLUMNS].head(10_000).to_dict(orient="records")
 )
 
 

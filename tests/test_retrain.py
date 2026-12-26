@@ -31,7 +31,7 @@ from tests.test_drift import write_log
 
 MODEL = "fraud-detector"
 BATCH_ROWS = 500
-SMALL = {"SYNTHETIC_N_ROWS": 2_000, "SYNTHETIC_FRAUD_RATE": 0.05, "XGB_N_ESTIMATORS": 10}
+SMALL = {"SYNTHETIC_N_ROWS": 4_000, "SYNTHETIC_FRAUD_RATE": 0.05, "XGB_N_ESTIMATORS": 10}
 
 
 @pytest.fixture(scope="module")
@@ -169,7 +169,6 @@ def test_promotes_better_challenger_and_heals_drift(
     trained: Settings, reload_api: MagicMock
 ) -> None:
     batch = save_traffic(trained, "drifted")
-    # Built now: later batches would be drawn from the updated reference.
     later_traffic = build_batch("drifted", BATCH_ROWS, trained, seed=1)
 
     result = retrain(trained)
@@ -293,8 +292,8 @@ def test_holdout_has_batch_rows_but_no_training_rows(
 ) -> None:
     save_traffic(trained, "drifted")
     before = build_datasets(trained)
-    assert len(before.holdout) == 400 + 200  # Original test split + 40% of the batch.
-    assert len(before.train) == 1_600 + 300
+    assert len(before.holdout) == 800 + 200  # Test split + 40% of the batch.
+    assert len(before.train) == 2_400 + 300
     assert not pd.concat([before.train, before.holdout]).duplicated().any()
 
     set_drift(monkeypatch, detected=True)

@@ -45,11 +45,14 @@ class DriftResult:
 
 
 def load_reference(settings: Settings) -> pd.DataFrame:
-    """Load the feature columns of the reference data."""
+    """Load the feature columns of the reference data, or of a fixed sample if it is large."""
     path = settings.REFERENCE_DATA_PATH
     if not path.exists():
         raise DriftCheckError(f"{path} not found; run python -m src.models.train first")
-    return pd.read_parquet(path, columns=FEATURE_COLUMNS)
+    reference = pd.read_parquet(path, columns=FEATURE_COLUMNS)
+    if len(reference) <= settings.DRIFT_REFERENCE_ROWS:
+        return reference
+    return reference.sample(settings.DRIFT_REFERENCE_ROWS, random_state=settings.RANDOM_SEED)
 
 
 def load_production(settings: Settings) -> pd.DataFrame:

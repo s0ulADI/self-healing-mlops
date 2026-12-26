@@ -14,6 +14,7 @@ from typing import Literal, get_args
 import numpy as np
 import pandas as pd
 import requests
+from sklearn.metrics import roc_auc_score
 
 from src.api.schemas import NON_NEGATIVE_FEATURES
 from src.config import Settings, get_settings
@@ -47,46 +48,43 @@ class SimulationResult:
 
 
 def load_source_rows(settings: Settings) -> pd.DataFrame:
-    """Load the labeled reference data, or generate synthetic rows if it does not exist."""
-    if settings.REFERENCE_DATA_PATH.exists():
-        return validate_schema(pd.read_parquet(settings.REFERENCE_DATA_PATH))
-    logger.warning("%s not found; using synthetic data", settings.REFERENCE_DATA_PATH)
+    """Load the replay split, or generate synthetic rows if there is no baseline yet.
+
+    No model is trained or tested on the replay split before the simulator sends it. Unlike
+    the reference, it does not change after a promotion.
+    """
+    if settings.REPLAY_DATA_PATH.exists():
+        return validate_schema(pd.read_parquet(settings.REPLAY_DATA_PATH))
+    logger.warning("%s not found; using synthetic data", settings.REPLAY_DATA_PATH)
     return validate_schema(generate_synthetic_data(settings))
 
 
-def add_noise(batch: pd.DataFrame, scale: float, rng: np.random.Generator) -> pd.DataFrame:
-    """Return a copy with light Gaussian noise on the features.
+def sample_rows(rows: pd.DataFrame, n_samples: int, rng: np.random.Generator) -> pd.DataFrame:
+    """Sample without repeats, which could put copies of a row in both training and holdout."""
+    if n_samples > len(rows):
+        raise SimulationError(f"Cannot send {n_samples} rows; only {len(rows)} are available")
+    return rows.sample(n_samples, random_state=rng).reset_index(drop=True)
 
-    Noise on non-negative features is proportional to the value, which keeps skewed
-    distributions such as Amount intact.
+
+def find_new_fraud_columns(source: pd.DataFrame, settings: Settings) -> list[str]:
+    """Return the V columns that separate known fraud from legitimate rows the least.
+
+    A model trained on known fraud has little reason to look at them. Columns with a
+    covariate shift are left out.
     """
-    noisy = batch.copy()
-    for column in FEATURE_COLUMNS:
-        noise = rng.normal(0, scale, len(noisy))
-        if column in NON_NEGATIVE_FEATURES:
-            noisy[column] = (noisy[column] * (1 + noise)).clip(lower=0)
-        else:
-            noisy[column] = noisy[column] + noise * batch[column].std(ddof=0)
-    return noisy
+    strength = {
+        column: abs(roc_auc_score(source[TARGET_COLUMN], source[column]) - 0.5)
+        for column in FEATURE_COLUMNS
+        if column.startswith("V") and column not in settings.SIMULATOR_DRIFT_COLUMNS
+    }
+    return sorted(strength, key=strength.__getitem__)[: settings.SIMULATOR_DRIFT_FRAUD_COLUMNS]
 
 
-def sample_normal(
+def sample_drifted(
     source: pd.DataFrame, n_samples: int, settings: Settings, rng: np.random.Generator
 ) -> pd.DataFrame:
-    """Sample labeled rows and add light noise."""
-    batch = source.sample(n_samples, replace=n_samples > len(source), random_state=rng)
-    return add_noise(batch.reset_index(drop=True), settings.SIMULATOR_NOISE_SCALE, rng)
-
-
-def apply_drift(
-    batch: pd.DataFrame, source: pd.DataFrame, settings: Settings, rng: np.random.Generator
-) -> pd.DataFrame:
-    """Return a copy with covariate shift and a changed fraud pattern.
-
-    ``source`` provides the reference mean and standard deviation of each column, and the
-    legitimate values that replace the known fraud signal.
-    """
-    drifted = batch.copy()
+    """Sample legitimate rows, shift some columns, and turn some rows into a new fraud pattern."""
+    drifted = sample_rows(source[source[TARGET_COLUMN] == 0], n_samples, rng)
     for column in settings.SIMULATOR_DRIFT_COLUMNS:
         mean, std = source[column].mean(), source[column].std()
         drifted[column] = (
@@ -95,30 +93,16 @@ def apply_drift(
             + settings.SIMULATOR_DRIFT_SHIFT * std
         )
 
-    is_fraud = drifted[TARGET_COLUMN] == 1
-    legitimate = source[source[TARGET_COLUMN] == 0]
-    for column in settings.SYNTHETIC_FRAUD_SHIFTS:
-        drifted.loc[is_fraud, column] = rng.choice(legitimate[column], size=int(is_fraud.sum()))
-    for column, shift in settings.SIMULATOR_DRIFT_FRAUD_SHIFTS.items():
-        drifted.loc[is_fraud, column] += shift * source[column].std()
+    # The rows are in random order, so the first ones are as good as any.
+    n_fraud = max(1, round(n_samples * settings.SIMULATOR_DRIFT_FRAUD_RATE))
+    is_fraud = drifted.index < n_fraud
+    drifted.loc[is_fraud, TARGET_COLUMN] = 1
+    for column in find_new_fraud_columns(source, settings):
+        drifted.loc[is_fraud, column] += settings.SIMULATOR_DRIFT_FRAUD_SHIFT * source[column].std()
 
     for column in NON_NEGATIVE_FEATURES:
         drifted[column] = drifted[column].clip(lower=0)
-    return drifted[ALL_COLUMNS]
-
-
-def sample_drifted(
-    source: pd.DataFrame, n_samples: int, settings: Settings, rng: np.random.Generator
-) -> pd.DataFrame:
-    """Sample rows at the drifted fraud rate, then add noise and drift."""
-    n_fraud = max(1, round(n_samples * settings.SIMULATOR_DRIFT_FRAUD_RATE))
-    parts = []
-    for label, size in ((0, n_samples - n_fraud), (1, n_fraud)):
-        rows = source[source[TARGET_COLUMN] == label]
-        parts.append(rows.sample(size, replace=size > len(rows), random_state=rng))
-    batch = pd.concat(parts).sample(frac=1, random_state=rng).reset_index(drop=True)
-    noisy = add_noise(batch, settings.SIMULATOR_NOISE_SCALE, rng)
-    return apply_drift(noisy, source, settings, rng)
+    return drifted[ALL_COLUMNS].sample(frac=1, random_state=rng).reset_index(drop=True)
 
 
 def build_batch(
@@ -127,8 +111,9 @@ def build_batch(
     """Build a labeled batch. Without a seed, every call gives different rows."""
     rng = np.random.default_rng(seed)
     source = load_source_rows(settings)
-    sample = sample_drifted if mode == "drifted" else sample_normal
-    return sample(source, n_samples, settings, rng)
+    if mode == "drifted":
+        return sample_drifted(source, n_samples, settings, rng)
+    return sample_rows(source, n_samples, rng)
 
 
 def check_api(session: requests.Session, api_url: str, timeout: float) -> None:

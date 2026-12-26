@@ -25,9 +25,9 @@ def test_trains_only_when_something_is_missing(small: Settings) -> None:
     assert champion_exists(small)
     assert bootstrap(small) is False
 
-    small.REFERENCE_DATA_PATH.unlink()
+    small.REPLAY_DATA_PATH.unlink()
     assert bootstrap(small) is True
-    assert small.REFERENCE_DATA_PATH.exists()
+    assert small.REPLAY_DATA_PATH.exists()
 
 
 def test_model_without_champion_alias_counts_as_missing(small: Settings) -> None:

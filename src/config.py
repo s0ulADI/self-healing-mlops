@@ -34,6 +34,10 @@ class Settings(BaseSettings):
     REPORTS_DIR: Path = _under("PROJECT_ROOT", "reports")
     RAW_DATA_PATH: Path = _under("RAW_DATA_DIR", "creditcard.csv")
     REFERENCE_DATA_PATH: Path = _under("REFERENCE_DATA_DIR", "reference.parquet")
+    # The other splits of the baseline, and where its rows came from.
+    TEST_DATA_PATH: Path = _under("REFERENCE_DATA_DIR", "test.parquet")
+    REPLAY_DATA_PATH: Path = _under("REFERENCE_DATA_DIR", "replay.parquet")
+    BASELINE_SOURCE_PATH: Path = _under("REFERENCE_DATA_DIR", "source.txt")
     # Rows the champion was trained on. Absent until the first promotion by retraining;
     # until then they are the reference data.
     TRAINING_HISTORY_PATH: Path = _under("REFERENCE_DATA_DIR", "training_history.parquet")
@@ -44,17 +48,21 @@ class Settings(BaseSettings):
 
     # Data split and monitoring
     RANDOM_SEED: int = 42
-    TEST_SIZE: float = Field(default=0.2, gt=0, lt=1)
+    TEST_SIZE: float = Field(default=0.2, gt=0, lt=0.5)
+    # Share of the rows kept out of training and testing, for the simulator to send.
+    REPLAY_SIZE: float = Field(default=0.2, gt=0, lt=0.5)
     DRIFT_SHARE_THRESHOLD: float = Field(default=0.3, ge=0, le=1)
     # Per-column Kolmogorov-Smirnov p-value at or below which a column counts as drifted.
     DRIFT_P_VALUE_THRESHOLD: float = Field(default=0.05, gt=0, lt=1)
     DRIFT_MIN_ROWS: int = Field(default=50, gt=0)
     # Only the latest logged predictions are checked, so that older ones cannot hide new drift.
     DRIFT_WINDOW_ROWS: int = Field(default=1_000, gt=0)
+    # Larger references are sampled. More rows make the check slower, not more accurate.
+    DRIFT_REFERENCE_ROWS: int = Field(default=20_000, gt=0)
     HEAL_INTERVAL_SECONDS: float = Field(default=300.0, gt=0)
 
     # Synthetic fallback dataset, used when RAW_DATA_PATH does not exist
-    SYNTHETIC_N_ROWS: int = Field(default=10_000, gt=0)
+    SYNTHETIC_N_ROWS: int = Field(default=20_000, gt=0)
     SYNTHETIC_FRAUD_RATE: float = Field(default=0.015, gt=0, lt=1)
     SYNTHETIC_TIME_WINDOW_SECONDS: float = Field(default=172_800.0, gt=0)
     SYNTHETIC_AMOUNT_LOG_MEAN: float = 3.0
@@ -73,8 +81,6 @@ class Settings(BaseSettings):
     API_URL: str = "http://127.0.0.1:8000"
     API_TIMEOUT_SECONDS: float = Field(default=10.0, gt=0)
     SIMULATOR_N_SAMPLES: int = Field(default=300, gt=0)
-    # Noise size in standard deviations (relative to the value itself for Time and Amount).
-    SIMULATOR_NOISE_SCALE: float = Field(default=0.05, ge=0)
 
     # Simulated drift. Shifts are in standard deviations of the reference column.
     SIMULATOR_DRIFT_COLUMNS: list[str] = [
@@ -83,14 +89,10 @@ class Settings(BaseSettings):
     ]
     SIMULATOR_DRIFT_SHIFT: float = 1.0
     SIMULATOR_DRIFT_SCALE: float = Field(default=1.5, gt=0)
-    # Drifted fraud drops the known signal (SYNTHETIC_FRAUD_SHIFTS) and shows this one.
-    SIMULATOR_DRIFT_FRAUD_SHIFTS: dict[str, float] = {
-        "V3": -2.5,
-        "V7": -2.5,
-        "V11": 2.5,
-        "V16": -2.0,
-        "V18": -2.0,
-    }
+    # Drifted fraud looks legitimate except in the V columns that say least about known fraud:
+    # how many of them it shifts, and by how many standard deviations.
+    SIMULATOR_DRIFT_FRAUD_COLUMNS: int = Field(default=5, gt=0)
+    SIMULATOR_DRIFT_FRAUD_SHIFT: float = 2.5
     # Higher than the normal rate, so that a small labeled batch has fraud to learn from.
     SIMULATOR_DRIFT_FRAUD_RATE: float = Field(default=0.1, gt=0, lt=1)
 

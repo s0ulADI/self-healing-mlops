@@ -5,7 +5,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import numpy as np
 import pandas as pd
 import pytest
 import requests
@@ -16,22 +15,31 @@ from src.data.preprocess import (
     ALL_COLUMNS,
     FEATURE_COLUMNS,
     TARGET_COLUMN,
-    generate_synthetic_data,
+    prepare_data,
 )
 from src.monitoring import drift, simulator
-from src.monitoring.drift import DriftCheckError, DriftResult, detect_drift, load_production
-from src.monitoring.simulator import Mode, SimulationError, build_batch, simulate
+from src.monitoring.drift import (
+    DriftCheckError,
+    DriftResult,
+    detect_drift,
+    load_production,
+    load_reference,
+)
+from src.monitoring.simulator import (
+    Mode,
+    SimulationError,
+    build_batch,
+    find_new_fraud_columns,
+    simulate,
+)
 
 SEED = 0
 
 
 @pytest.fixture
 def reference(settings: Settings) -> pd.DataFrame:
-    """Reference data saved where the settings expect it."""
-    data = generate_synthetic_data(settings)
-    settings.REFERENCE_DATA_PATH.parent.mkdir(parents=True)
-    data.to_parquet(settings.REFERENCE_DATA_PATH, index=False)
-    return data
+    """Reference data of a saved baseline."""
+    return prepare_data(settings).train
 
 
 def write_log(settings: Settings, batch: pd.DataFrame) -> None:
@@ -108,14 +116,30 @@ def test_drift_shifts_mean_and_scale(settings: Settings, reference: pd.DataFrame
     assert (drifted[v_columns].std() > 1.3 * std[v_columns]).all()
 
 
+def test_normal_batch_is_unseen_and_unchanged(settings: Settings, reference: pd.DataFrame) -> None:
+    batch = build_batch("normal", 500, settings, SEED)
+    replay = pd.read_parquet(settings.REPLAY_DATA_PATH)
+    assert len(batch.merge(replay)) == 500
+    assert batch.merge(reference).empty
+
+
 def test_drift_moves_fraud_signal(settings: Settings, reference: pd.DataFrame) -> None:
     drifted = build_batch("drifted", 2_000, settings, SEED)
     assert drifted[TARGET_COLUMN].mean() == pytest.approx(settings.SIMULATOR_DRIFT_FRAUD_RATE)
+    new_columns = find_new_fraud_columns(pd.read_parquet(settings.REPLAY_DATA_PATH), settings)
+    known_columns = list(settings.SYNTHETIC_FRAUD_SHIFTS)
+    assert len(new_columns) == settings.SIMULATOR_DRIFT_FRAUD_COLUMNS
+    assert not set(new_columns) & {*known_columns, *settings.SIMULATOR_DRIFT_COLUMNS}
+
     means = drifted.groupby(TARGET_COLUMN).mean()
     gap = means.loc[1] - means.loc[0]
-    assert (gap[list(settings.SYNTHETIC_FRAUD_SHIFTS)].abs() < 0.4).all()
-    new_signal = pd.Series(settings.SIMULATOR_DRIFT_FRAUD_SHIFTS)
-    assert (gap[new_signal.index] * np.sign(new_signal) > 1.5).all()
+    assert (gap[known_columns].abs() < 0.4).all()
+    assert (gap[new_columns] > 1.5).all()
+
+
+def test_too_many_rows_raise(settings: Settings, reference: pd.DataFrame) -> None:
+    with pytest.raises(SimulationError, match="only 4000 are available"):
+        build_batch("normal", 4_001, settings)
 
 
 def test_seed_makes_batch_reproducible(settings: Settings, reference: pd.DataFrame) -> None:
@@ -124,8 +148,8 @@ def test_seed_makes_batch_reproducible(settings: Settings, reference: pd.DataFra
     assert not first.equals(build_batch("drifted", 100, settings))
 
 
-def test_batch_without_reference_uses_synthetic_data(settings: Settings) -> None:
-    assert not settings.REFERENCE_DATA_PATH.exists()
+def test_batch_without_baseline_uses_synthetic_data(settings: Settings) -> None:
+    assert not settings.REPLAY_DATA_PATH.exists()
     assert len(build_batch("normal", 50, settings, SEED)) == 50
 
 
@@ -202,6 +226,14 @@ def test_short_log_raises(settings: Settings, reference: pd.DataFrame) -> None:
     write_log(settings, reference.head(settings.DRIFT_MIN_ROWS - 1))
     with pytest.raises(DriftCheckError, match="Only 49"):
         load_production(settings)
+
+
+def test_large_reference_is_sampled(settings: Settings, reference: pd.DataFrame) -> None:
+    small = settings.model_copy(update={"DRIFT_REFERENCE_ROWS": 100})
+    sample = load_reference(small)
+    assert len(sample) == 100
+    pd.testing.assert_frame_equal(sample, load_reference(small))
+    assert len(load_reference(settings)) == len(reference)
 
 
 def test_only_latest_rows_are_checked(settings: Settings, reference: pd.DataFrame) -> None:

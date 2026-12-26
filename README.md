@@ -25,7 +25,7 @@ flowchart LR
 
 - **Heals without manual steps:** a healer service checks recent traffic at an interval. It waits for labels that contain the drift, does not retry a rejected batch, and repeats a reload the API missed.
 - **Metrics for imbalanced data:** models are judged on F1, precision, recall and PR-AUC, never on accuracy, which looks excellent for a model that catches no fraud.
-- **Fair promotion gate:** champion and challenger are scored on the same holdout, which contains drifted rows and nothing either model was trained on.
+- **Fair promotion gate:** champion and challenger are scored on the same holdout, which contains drifted rows and nothing either model was trained on. Duplicates are removed before splitting, and simulated traffic comes from rows set aside for it.
 - **Zero-downtime hot reload:** `/reload` swaps the model in memory. If loading fails, the current model keeps serving.
 - **One-step rollback:** each promotion saves the old version under `@previous-champion`.
 - **Drift that clears:** after a promotion, the new traffic becomes the drift reference, so the same shift does not trigger retraining forever.
@@ -35,25 +35,30 @@ flowchart LR
 
 ## Performance and recovery
 
-Measured on synthetic data with the Docker stack and the demo below (2,000 drifted transactions). The old champion caught 0 of the 200 drifted frauds.
+Measured on the [Kaggle credit card dataset](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud): 284,807 real transactions, 492 of them fraud. The drift is simulated: 2,000 real legitimate transactions are shifted, and 200 of them become a new kind of fraud. The old model caught none of the 200.
 
-| Stage | F1 | PR-AUC | Evaluated on |
-|---|---|---|---|
-| Baseline | 0.607 | 0.688 | Original test split |
-| Drifted (old champion) | 0.246 | 0.244 | Shared holdout: original test split + 40% of the drifted batch |
-| Self-healed (new champion) | 0.900 | 0.950 | Same shared holdout |
+| Model | Evaluated on | F1 | Precision | Recall | PR-AUC |
+|---|---|---|---|---|---|
+| Old champion | Original transactions | 0.832 | 0.911 | 0.766 | 0.795 |
+| Old champion | Drifted transactions | 0.000 | 0.000 | 0.000 | 0.087 |
+| Self-healed | Drifted transactions | 0.961 | 1.000 | 0.925 | 0.971 |
+| Self-healed | Original transactions | 0.830 | 0.890 | 0.777 | 0.790 |
+
+The new model learned the new fraud and still catches the old kind. The promotion gate scores both parts together: F1 rose from 0.569 to 0.891. All scores are on held-out rows, 94 original and 80 drifted frauds, so small differences are not meaningful. The simulated fraud is a clear pattern; real new fraud would be harder to learn.
+
+The healed model was live 112 seconds after the drifted traffic ended, with a check every 30 seconds.
 
 | Load test (`/predict`) | Result |
 |---|---|
-| Requests per second | 232 |
-| P95 latency | 64 ms |
-| Setup | 20 Locust users for 25 s, one API worker, Docker Desktop on a laptop (Intel i5-13420H) that also ran Locust |
-
-The self-healed score is not directly comparable to the baseline, because the holdouts differ. Simulated batches are random, so a rerun gives slightly different scores. Baseline scores are in the `bootstrap` log; the other two are in the `retrain` run in MLflow. Without `data/raw/creditcard.csv` ([Kaggle](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud)), the pipeline uses synthetic data, and the drift is always simulated.
+| Requests per second | 231 |
+| P95 latency | 62 ms |
+| Setup | 20 Locust users for 25 s, real transactions, one API worker, healer stopped, Docker Desktop on a laptop (Intel i5-13420H) that also ran Locust |
 
 ## Quickstart
 
 Requires Docker with Compose.
+
+For real data, download `creditcard.csv` from [Kaggle](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud) (free account) into `data/raw/`. Without it, the pipeline uses synthetic data. If you add it later, the next start trains a new baseline on it.
 
 ```bash
 docker compose up --build
@@ -85,16 +90,17 @@ docker compose logs -f healer
 curl http://localhost:8000/health
 ```
 
-In a test run, the new model was live 69 seconds after the drifted traffic ended.
+After healing, the drifted traffic is the new normal, so sending `--mode normal` traffic counts as drift. To repeat the demo from the start, train a fresh baseline with `docker compose exec api python -m src.models.train`, and wait for the healer's next check to load it.
 
 ## Load test
 
 ```bash
 pip install -e ".[dev]"
+docker compose stop healer
 locust --headless -u 20 -r 10 -t 30s --host http://127.0.0.1:8000
 ```
 
-Load-test requests are logged like real traffic. Run the demo with `--clear-log` afterwards, as above.
+Load-test requests are logged like real traffic, so the healer is stopped to keep it from reacting to them. Start it again with `docker compose start healer`, and run the demo with `--clear-log` afterwards, as above.
 
 ## Development
 
@@ -107,6 +113,7 @@ pytest -v
 
 ## Limitations
 
+- The transactions are real, but the drift and the new fraud pattern are simulated.
 - Neither the API nor MLflow has authentication, so Compose publishes both on localhost only.
 - The API runs one worker, because the prediction log and the loaded model belong to one process.
 - Labels are simulated and arrive with the traffic. Real fraud labels can take weeks, and the healer waits for them.

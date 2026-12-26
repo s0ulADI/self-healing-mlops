@@ -102,6 +102,7 @@ def train_and_register(settings: Settings | None = None) -> TrainingResult:
                 "test_size": settings.TEST_SIZE,
                 "train_rows": len(data.train),
                 "test_rows": len(data.test),
+                "replay_rows": len(data.replay),
                 "data_source": data.source,
             }
         )

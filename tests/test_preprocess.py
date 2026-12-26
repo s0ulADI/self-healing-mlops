@@ -10,6 +10,7 @@ from src.data.preprocess import (
     ALL_COLUMNS,
     FEATURE_COLUMNS,
     TARGET_COLUMN,
+    baseline_is_current,
     generate_synthetic_data,
     load_data,
     prepare_data,
@@ -72,8 +73,8 @@ def test_feature_list_is_exact() -> None:
 def test_synthetic_data_schema_and_fraud_rate(settings: Settings) -> None:
     df = generate_synthetic_data(settings)
     assert df.columns.tolist() == ALL_COLUMNS
-    assert len(df) == 10_000
-    assert df[TARGET_COLUMN].sum() == 150
+    assert len(df) == 20_000
+    assert df[TARGET_COLUMN].sum() == 300
 
 
 def test_synthetic_data_is_reproducible(settings: Settings) -> None:
@@ -95,6 +96,14 @@ def test_load_data_prefers_csv_and_restores_column_order(settings: Settings) -> 
     df, source = load_data(settings)
 
     assert source == "creditcard_csv"
+    pd.testing.assert_frame_equal(df, expected)
+
+
+def test_load_data_drops_duplicates(settings: Settings) -> None:
+    settings.ensure_directories()
+    expected = generate_synthetic_data(settings).head(1000)
+    pd.concat([expected, expected.head(50)]).to_csv(settings.RAW_DATA_PATH, index=False)
+    df, _ = load_data(settings)
     pd.testing.assert_frame_equal(df, expected)
 
 
@@ -125,22 +134,24 @@ def test_validate_schema_rejects_single_class_target(settings: Settings) -> None
 # --- Split and reference data ---
 
 
-def test_split_is_stratified(settings: Settings) -> None:
+def test_split_is_stratified_without_overlap(settings: Settings) -> None:
     df = generate_synthetic_data(settings)
-    train, test = split_data(df, settings)
+    splits = split_data(df, settings)
 
-    assert len(train) == 8_000
-    assert len(test) == 2_000
-    assert train[TARGET_COLUMN].mean() == pytest.approx(df[TARGET_COLUMN].mean(), abs=1e-3)
-    assert test[TARGET_COLUMN].mean() == pytest.approx(df[TARGET_COLUMN].mean(), abs=1e-3)
+    assert [len(split) for split in splits] == [12_000, 4_000, 4_000]
+    for split in splits:
+        assert split[TARGET_COLUMN].mean() == pytest.approx(df[TARGET_COLUMN].mean(), abs=1e-3)
+    assert not pd.concat(splits).duplicated().any()
 
 
-def test_prepare_data_saves_training_split_as_reference(settings: Settings) -> None:
+def test_prepare_data_saves_splits(settings: Settings) -> None:
     data = prepare_data(settings)
-
-    reference = pd.read_parquet(settings.REFERENCE_DATA_PATH)
-    assert reference.columns.tolist() == ALL_COLUMNS
-    pd.testing.assert_frame_equal(reference, data.train)
+    for path, split in (
+        (settings.REFERENCE_DATA_PATH, data.train),
+        (settings.TEST_DATA_PATH, data.test),
+        (settings.REPLAY_DATA_PATH, data.replay),
+    ):
+        pd.testing.assert_frame_equal(pd.read_parquet(path), split)
 
 
 def test_prepare_data_resets_training_history(settings: Settings) -> None:
@@ -148,3 +159,20 @@ def test_prepare_data_resets_training_history(settings: Settings) -> None:
     settings.TRAINING_HISTORY_PATH.touch()
     prepare_data(settings)
     assert not settings.TRAINING_HISTORY_PATH.exists()
+
+
+def test_synthetic_baseline_is_outdated_once_real_data_exists(settings: Settings) -> None:
+    assert not baseline_is_current(settings)
+    prepare_data(settings)
+    assert baseline_is_current(settings)
+
+    generate_synthetic_data(settings).head(1000).to_csv(settings.RAW_DATA_PATH, index=False)
+    assert not baseline_is_current(settings)
+    prepare_data(settings)
+    assert baseline_is_current(settings)
+
+    # A real baseline does not need the CSV anymore, but it does need all of its files.
+    settings.RAW_DATA_PATH.unlink()
+    assert baseline_is_current(settings)
+    settings.TEST_DATA_PATH.unlink()
+    assert not baseline_is_current(settings)
