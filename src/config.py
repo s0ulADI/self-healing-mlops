@@ -1,0 +1,103 @@
+"""Single source of truth for paths, thresholds, seeds and MLflow settings.
+
+Every field can be overridden by an environment variable of the same name or by a
+``.env`` file in the repository root.
+"""
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, Self
+
+from pydantic import Field, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+_SQLITE_PREFIX = "sqlite:///"
+
+
+def _under(parent: str, *parts: str) -> Any:
+    """Build a field whose default is a path below another, already validated, path field."""
+    return Field(default_factory=lambda data: data[parent].joinpath(*parts))
+
+
+class Settings(BaseSettings):
+    """Project configuration."""
+
+    model_config = SettingsConfigDict(env_file=_REPO_ROOT / ".env", extra="ignore")
+
+    # Paths. Order matters: each default is derived from a field declared above it.
+    PROJECT_ROOT: Path = _REPO_ROOT
+    DATA_DIR: Path = _under("PROJECT_ROOT", "data")
+    RAW_DATA_DIR: Path = _under("DATA_DIR", "raw")
+    REFERENCE_DATA_DIR: Path = _under("DATA_DIR", "reference")
+    PRODUCTION_DATA_DIR: Path = _under("DATA_DIR", "production")
+    REPORTS_DIR: Path = _under("PROJECT_ROOT", "reports")
+    RAW_DATA_PATH: Path = _under("RAW_DATA_DIR", "creditcard.csv")
+    REFERENCE_DATA_PATH: Path = _under("REFERENCE_DATA_DIR", "reference.parquet")
+
+    # Data split and monitoring
+    RANDOM_SEED: int = 42
+    TEST_SIZE: float = Field(default=0.2, gt=0, lt=1)
+    DRIFT_SHARE_THRESHOLD: float = Field(default=0.3, ge=0, le=1)
+
+    # Synthetic fallback dataset, used when RAW_DATA_PATH does not exist
+    SYNTHETIC_N_ROWS: int = Field(default=10_000, gt=0)
+    SYNTHETIC_FRAUD_RATE: float = Field(default=0.015, gt=0, lt=1)
+    SYNTHETIC_TIME_WINDOW_SECONDS: float = Field(default=172_800.0, gt=0)
+    SYNTHETIC_AMOUNT_LOG_MEAN: float = 3.0
+    SYNTHETIC_AMOUNT_LOG_SIGMA: float = Field(default=1.2, gt=0)
+    # Mean shift, in standard deviations, applied to fraud rows. Kept small enough that
+    # the classes overlap.
+    SYNTHETIC_FRAUD_SHIFTS: dict[str, float] = {
+        "V4": 1.2,
+        "V10": -1.3,
+        "V12": -1.4,
+        "V14": -1.8,
+        "V17": -1.2,
+    }
+
+    # XGBoost hyperparameters
+    XGB_N_ESTIMATORS: int = Field(default=300, gt=0)
+    XGB_MAX_DEPTH: int = Field(default=4, gt=0)
+    XGB_LEARNING_RATE: float = Field(default=0.1, gt=0)
+    XGB_SUBSAMPLE: float = Field(default=0.9, gt=0, le=1)
+    XGB_COLSAMPLE_BYTREE: float = Field(default=0.9, gt=0, le=1)
+
+    # MLflow
+    MLFLOW_TRACKING_URI: str = "sqlite:///mlflow.db"
+    MLFLOW_ARTIFACT_DIR: Path = _under("PROJECT_ROOT", "mlruns")
+    MLFLOW_EXPERIMENT_NAME: str = "fraud-detection"
+    MODEL_NAME: str = "fraud-detector"
+    MODEL_ALIAS: str = "champion"
+
+    @model_validator(mode="after")
+    def _anchor_sqlite_uri(self) -> Self:
+        """Resolve a relative SQLite path against PROJECT_ROOT, not the working directory."""
+        uri = self.MLFLOW_TRACKING_URI
+        if uri.startswith(_SQLITE_PREFIX):
+            db_path = uri.removeprefix(_SQLITE_PREFIX)
+            if db_path and db_path != ":memory:" and not Path(db_path).is_absolute():
+                absolute = (self.PROJECT_ROOT / db_path).resolve()
+                self.MLFLOW_TRACKING_URI = f"{_SQLITE_PREFIX}{absolute.as_posix()}"
+        return self
+
+    @property
+    def uses_local_mlflow(self) -> bool:
+        """Whether MLflow runs against a local SQLite store rather than a server."""
+        return self.MLFLOW_TRACKING_URI.startswith(_SQLITE_PREFIX)
+
+    def ensure_directories(self) -> None:
+        """Create the data and report directories if they do not exist."""
+        for directory in (
+            self.RAW_DATA_DIR,
+            self.REFERENCE_DATA_DIR,
+            self.PRODUCTION_DATA_DIR,
+            self.REPORTS_DIR,
+        ):
+            directory.mkdir(parents=True, exist_ok=True)
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return the process-wide settings instance."""
+    return Settings()

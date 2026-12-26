@@ -1,0 +1,26 @@
+# Virtual environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Data, MLflow & Generated Reports
+data/raw/*
+data/reference/*
+data/production/*
+reports/*.html
+reports/*.json
+mlruns/
+mlartifacts/
+mlflow.db
+
+# Environment & IDE
+.env
+.vscode/
+.idea/
+.DS_Store
