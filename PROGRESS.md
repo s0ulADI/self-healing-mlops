@@ -8,9 +8,10 @@
 - [x] M5: Evidently AI drift detection & alerting
 - [x] M6: Automated retraining + champion/challenger promotion loop
 - [x] M7: Docker, docker-compose, GitHub Actions CI, benchmarks, README
+- [x] M8: Healer service (scheduled drift check, retraining, promotion and API reload)
 
 ## Last Session Notes
-- Current status: M1 to M7 built. `python -m src.models.train` prepares data, trains, registers `fraud-detector` and assigns `champion`.
+- Current status: M1 to M8 built. `python -m src.models.train` prepares data, trains, registers `fraud-detector` and assigns `champion`.
 - Synthetic data is used until `data/raw/creditcard.csv` exists.
 - `src.models.train` creates a fresh baseline: it moves `champion` without a comparison, resets the reference and deletes the training history. Use `src.models.retrain` for everything after that.
 - Serve with `uvicorn src.api.main:app`. The alias is resolved to a version, and that exact version is loaded, so logged versions are always correct.
@@ -31,4 +32,7 @@
 - Docker and local runs share `data/` but have separate MLflow registries. Use one or the other: after switching, retrain a baseline with `src.models.train`.
 - Dependencies are not locked, so image builds are not exactly reproducible.
 - `/predict` scores a NumPy row with one XGBoost thread. The array has no column names, so it is built in `FEATURE_COLUMNS` order. It handles about 230 requests per second with a P95 of 64 ms (20 users); one CPU core is the limit.
-- Next step: All milestones are done. Push to GitHub and check that the first CI run passes.
+- `python -m src.monitoring.healer [--once]` runs the loop (`healer` in Compose, every `HEAL_INTERVAL_SECONDS`). It also reloads the API whenever its version differs from `champion`. Do not retrain by hand while it runs.
+- Without `--force`, retraining is skipped if the labeled batch itself has not drifted, or if a challenger trained on it was already rejected (MLflow run tag `rejected_batch`).
+- The drift check reads only the last `DRIFT_WINDOW_ROWS` predictions.
+- Next step: Suggested upgrades are the Kaggle dataset, automatic rollback to `previous-champion` and a Grafana dashboard.

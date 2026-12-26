@@ -2,6 +2,7 @@
 
 import logging
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
 import numpy as np
@@ -95,6 +96,14 @@ def split_data(df: pd.DataFrame, settings: Settings) -> tuple[pd.DataFrame, pd.D
     return train.reset_index(drop=True), test.reset_index(drop=True)
 
 
+def write_parquet(data: pd.DataFrame, path: Path) -> None:
+    """Save through a temporary file, so that no reader or crash is left with a partial one."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    data.to_parquet(temporary, index=False)
+    temporary.replace(path)
+
+
 def prepare_data(settings: Settings | None = None) -> PreparedData:
     """Load and split the data, and save the training split as the drift reference.
 
@@ -106,8 +115,7 @@ def prepare_data(settings: Settings | None = None) -> PreparedData:
     df, source = load_data(settings)
     train, test = split_data(df, settings)
 
-    settings.REFERENCE_DATA_PATH.parent.mkdir(parents=True, exist_ok=True)
-    train.to_parquet(settings.REFERENCE_DATA_PATH, index=False)
+    write_parquet(train, settings.REFERENCE_DATA_PATH)
     settings.TRAINING_HISTORY_PATH.unlink(missing_ok=True)
     logger.info("Saved %d reference rows to %s", len(train), settings.REFERENCE_DATA_PATH)
     return PreparedData(train=train, test=test, source=source)

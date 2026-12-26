@@ -5,6 +5,7 @@ run completed, whether or not a model was promoted, 1 if it could not run.
 """
 
 import argparse
+import hashlib
 import logging
 import sys
 from collections.abc import Sequence
@@ -28,11 +29,15 @@ from src.data.preprocess import (
     load_data,
     split_data,
     validate_schema,
+    write_parquet,
 )
 from src.models.train import build_params, configure_mlflow, evaluate_model
-from src.monitoring.drift import DriftCheckError, detect_drift
+from src.monitoring.drift import DriftCheckError, detect_drift, is_drifted
 
 logger = logging.getLogger(__name__)
+
+# Tag of a run whose challenger was rejected; the value identifies the labeled batch.
+REJECTED_BATCH_TAG = "rejected_batch"
 
 
 class RetrainError(RuntimeError):
@@ -45,6 +50,8 @@ class RetrainResult:
 
     # None if the check could not run and retraining was forced.
     drift_detected: bool | None
+    # Why retraining was skipped, or None if it ran.
+    skip_reason: str | None = None
     champion_version: str | None = None
     challenger_version: str | None = None
     champion_f1: float | None = None
@@ -123,13 +130,17 @@ def build_datasets(settings: Settings) -> RetrainData:
     return RetrainData(train=train, holdout=holdout, batch=batch)
 
 
+def get_champion_version(settings: Settings) -> str:
+    """Return the version that the champion alias points to."""
+    client = MlflowClient(tracking_uri=settings.MLFLOW_TRACKING_URI)
+    model_version = client.get_model_version_by_alias(settings.MODEL_NAME, settings.MODEL_ALIAS)
+    return str(model_version.version)
+
+
 def load_champion(settings: Settings) -> Champion:
     """Load the version that the champion alias points to."""
     try:
-        model_version = MlflowClient().get_model_version_by_alias(
-            settings.MODEL_NAME, settings.MODEL_ALIAS
-        )
-        version = str(model_version.version)
+        version = get_champion_version(settings)
         model = mlflow.xgboost.load_model(f"models:/{settings.MODEL_NAME}/{version}")
     except MlflowException as error:
         raise RetrainError(
@@ -139,19 +150,51 @@ def load_champion(settings: Settings) -> Champion:
     return Champion(model=model, version=version)
 
 
+def fingerprint(batch: pd.DataFrame) -> str:
+    """Return a hash that identifies the rows of a batch."""
+    return hashlib.sha256(pd.util.hash_pandas_object(batch).to_numpy().tobytes()).hexdigest()
+
+
+def was_rejected(batch: pd.DataFrame, champion_version: str, settings: Settings) -> bool:
+    """Return whether a challenger trained on this batch already lost to this champion."""
+    client = MlflowClient()
+    experiment = client.get_experiment_by_name(settings.MLFLOW_EXPERIMENT_NAME)
+    runs = client.search_runs(
+        [experiment.experiment_id],
+        filter_string=(
+            f"tags.{REJECTED_BATCH_TAG} = '{fingerprint(batch)}' "
+            f"and params.champion_version = '{champion_version}'"
+        ),
+        max_results=1,
+    )
+    return len(runs) > 0
+
+
+def find_skip_reason(batch: pd.DataFrame, champion_version: str, settings: Settings) -> str | None:
+    """Return why retraining on this batch would be pointless, or None if it would not.
+
+    Traffic can drift before its labels arrive. Until then, the batch on disk is an older one.
+    """
+    if was_rejected(batch, champion_version, settings):
+        return "drift detected, but a challenger trained on this labeled batch was rejected"
+    if not is_drifted(batch, settings):
+        return "drift detected, but the labeled batch does not contain it yet"
+    return None
+
+
 def train_challenger(
     data: RetrainData,
     champion_version: str,
     champion_metrics: dict[str, float],
     settings: Settings,
-) -> tuple[str, dict[str, float]]:
+) -> tuple[str, str, dict[str, float]]:
     """Train, evaluate and register a challenger.
 
-    Returns its registry version and holdout metrics. No alias is moved.
+    Returns its run ID, registry version and holdout metrics. No alias is moved.
     """
     features, target = data.train[FEATURE_COLUMNS], data.train[TARGET_COLUMN]
     params = build_params(target, settings)
-    with mlflow.start_run(run_name="retrain"):
+    with mlflow.start_run(run_name="retrain") as run:
         model = XGBClassifier(**params)
         model.fit(features, target)
         metrics = evaluate_model(model, data.holdout)
@@ -178,15 +221,7 @@ def train_challenger(
             signature=infer_signature(features, model.predict(features)),
             registered_model_name=settings.MODEL_NAME,
         )
-    return str(model_info.registered_model_version), metrics
-
-
-def _replace_parquet(data: pd.DataFrame, path: Path) -> None:
-    """Write through a temporary file, so that a crash cannot leave a partial one."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    data.to_parquet(temporary, index=False)
-    temporary.replace(path)
+    return run.info.run_id, str(model_info.registered_model_version), metrics
 
 
 def promote(
@@ -203,8 +238,8 @@ def promote(
         settings.MODEL_NAME, settings.PREVIOUS_CHAMPION_ALIAS, champion_version
     )
     client.set_registered_model_alias(settings.MODEL_NAME, settings.MODEL_ALIAS, challenger_version)
-    _replace_parquet(data.train, settings.TRAINING_HISTORY_PATH)
-    _replace_parquet(data.batch, settings.REFERENCE_DATA_PATH)
+    write_parquet(data.train, settings.TRAINING_HISTORY_PATH)
+    write_parquet(data.batch, settings.REFERENCE_DATA_PATH)
 
 
 def notify_reload(settings: Settings) -> bool:
@@ -225,6 +260,9 @@ def retrain(
 ) -> RetrainResult:
     """Run one cycle: check drift, train a challenger, and promote it if it qualifies.
 
+    Unless ``force`` is set, retraining is skipped without drift, if the labeled batch does
+    not show the drift, or if a challenger trained on that batch was already rejected.
+
     Raises:
         DriftCheckError: If the drift check could not run and ``force`` is not set.
         RetrainError: If the labeled data or the champion is missing or unusable.
@@ -233,13 +271,19 @@ def retrain(
     drift_detected = check_drift(settings, force)
     if not drift_detected and not force:
         logger.info("No drift: the model is healthy, skipping retraining")
-        return RetrainResult(drift_detected=drift_detected)
+        return RetrainResult(drift_detected=drift_detected, skip_reason="no drift")
 
     data = build_datasets(settings)
     configure_mlflow(settings)
     champion = load_champion(settings)
+    if not force:
+        skip_reason = find_skip_reason(data.batch, champion.version, settings)
+        if skip_reason:
+            logger.warning("Skipping retraining: %s", skip_reason)
+            return RetrainResult(drift_detected=drift_detected, skip_reason=skip_reason)
+
     champion_metrics = evaluate_model(champion.model, data.holdout)
-    challenger_version, challenger_metrics = train_challenger(
+    run_id, challenger_version, challenger_metrics = train_challenger(
         data, champion.version, champion_metrics, settings
     )
     logger.info("Champion version %s: %s", champion.version, champion_metrics)
@@ -254,6 +298,7 @@ def retrain(
         if notify_api:
             api_reloaded = notify_reload(settings)
     else:
+        MlflowClient().set_tag(run_id, REJECTED_BATCH_TAG, fingerprint(data.batch))
         logger.warning(
             "Challenger rejected; version %s stays '%s'", champion.version, settings.MODEL_ALIAS
         )

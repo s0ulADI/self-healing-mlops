@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/s0ulADI/self-healing-mlops/actions/workflows/ci.yml/badge.svg)](https://github.com/s0ulADI/self-healing-mlops/actions/workflows/ci.yml)
 
-Fraud patterns change, and a model that was accurate at launch quietly stops catching fraud. This pipeline detects the shift in live traffic, retrains, and swaps in the new model without downtime, but only if it scores at least as well as the current one on data neither has seen.
+Fraud patterns change, and a model that was accurate at launch quietly stops catching fraud. This pipeline detects the shift in live traffic, retrains, and swaps in the new model by itself and without downtime, but only if it scores at least as well as the current one on data neither has seen.
 
 ## Architecture
 
@@ -12,6 +12,7 @@ flowchart LR
     API -->|features and scores| LOG[(JSONL log)]
     SIM -->|labeled batch| GATE
     LOG --> DRIFT{Evidently drift check}
+    TIMER[Healer service] -->|every 5 minutes| DRIFT
     DRIFT -->|healthy| STOP[Keep champion]
     DRIFT -->|drift| GATE{Retrain, then champion vs. challenger}
     GATE -->|challenger loses| STOP
@@ -22,12 +23,13 @@ flowchart LR
 
 ## Engineering highlights
 
+- **Heals without manual steps:** a healer service checks recent traffic at an interval. It waits for labels that contain the drift, does not retry a rejected batch, and repeats a reload the API missed.
 - **Metrics for imbalanced data:** models are judged on F1, precision, recall and PR-AUC, never on accuracy, which looks excellent for a model that catches no fraud.
 - **Fair promotion gate:** champion and challenger are scored on the same holdout, which contains drifted rows and nothing either model was trained on.
 - **Zero-downtime hot reload:** `/reload` swaps the model in memory. If loading fails, the current model keeps serving.
 - **One-step rollback:** each promotion saves the old version under `@previous-champion`.
 - **Drift that clears:** after a promotion, the new traffic becomes the drift reference, so the same shift does not trigger retraining forever.
-- **One-command stack:** Docker Compose starts MLflow, trains the first model if there is none, and then starts the API.
+- **One-command stack:** Docker Compose starts MLflow, trains the first model if there is none, and then starts the API and the healer.
 
 **Stack:** Python 3.11, XGBoost, FastAPI, MLflow, Evidently AI, Docker Compose, GitHub Actions, Locust
 
@@ -64,19 +66,26 @@ If a port is taken, set `API_PORT` or `MLFLOW_PORT`. The stack shares `data/` wi
 
 ## Watch it heal
 
-With the stack running, open a second terminal:
+Start the stack with a short check interval (the default is 5 minutes):
+
+```bash
+HEAL_INTERVAL_SECONDS=30 docker compose up --build -d
+```
+
+In PowerShell, run `$env:HEAL_INTERVAL_SECONDS=30` first, then `docker compose up --build -d`.
 
 ```bash
 # 1. Send drifted traffic with a fraud pattern the model has never seen
 docker compose exec api python -m src.monitoring.simulator --mode drifted --n-samples 2000 --clear-log
 
-# 2. Detect the drift, retrain, promote the winner and hot-swap the API
-docker compose exec api python -m src.models.retrain --notify-api
+# 2. Watch the healer detect it, retrain, promote the winner and reload the API (Ctrl+C to exit)
+docker compose logs -f healer
 
-# 3. Check that the new version is live and the drift has cleared
+# 3. Check that the new version is live
 curl http://localhost:8000/health
-docker compose exec api python -m src.monitoring.drift
 ```
+
+In a test run, the new model was live 69 seconds after the drifted traffic ended.
 
 ## Load test
 
@@ -100,4 +109,5 @@ pytest -v
 
 - Neither the API nor MLflow has authentication, so Compose publishes both on localhost only.
 - The API runs one worker, because the prediction log and the loaded model belong to one process.
-- Retraining is started by a command; a scheduler such as cron or Airflow would run it in production.
+- Labels are simulated and arrive with the traffic. Real fraud labels can take weeks, and the healer waits for them.
+- Do not run `src.models.retrain` by hand while the healer is running: two runs at once could overwrite each other's aliases and files.

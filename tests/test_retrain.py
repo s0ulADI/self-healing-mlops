@@ -116,10 +116,11 @@ def save_traffic(settings: Settings, mode: Mode) -> pd.DataFrame:
 
 
 def set_drift(monkeypatch: pytest.MonkeyPatch, detected: bool) -> None:
-    """Fix the drift result. A real check takes seconds, as Evidently draws every column."""
+    """Fix the drift result of the log and the labeled batch, as a real check takes seconds."""
     monkeypatch.setattr(
         retrain_module, "detect_drift", lambda settings: SimpleNamespace(drift_detected=detected)
     )
+    monkeypatch.setattr(retrain_module, "is_drifted", lambda rows, settings: detected)
 
 
 def set_f1_scores(monkeypatch: pytest.MonkeyPatch, champion: float, challenger: float) -> None:
@@ -139,7 +140,9 @@ def test_skips_retraining_without_drift(
     trained: Settings, reload_api: MagicMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     set_drift(monkeypatch, detected=False)
-    assert retrain(trained, notify_api=True) == RetrainResult(drift_detected=False)
+    assert retrain(trained, notify_api=True) == RetrainResult(
+        drift_detected=False, skip_reason="no drift"
+    )
     assert len(MlflowClient().search_model_versions(f"name='{MODEL}'")) == 1
     reload_api.assert_not_called()
 
@@ -213,6 +216,37 @@ def test_rejects_worse_challenger(
     pd.testing.assert_frame_equal(pd.read_parquet(trained.REFERENCE_DATA_PATH), reference)
     assert not trained.TRAINING_HISTORY_PATH.exists()
     reload_api.assert_not_called()
+
+
+def test_rejected_batch_is_not_retried(trained: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    batch = save_traffic(trained, "drifted")
+    set_drift(monkeypatch, detected=True)
+    set_f1_scores(monkeypatch, champion=0.9, challenger=0.5)
+    assert retrain(trained).promoted is False
+
+    again = retrain(trained)
+    assert again.drift_detected is True
+    assert "was rejected" in again.skip_reason
+    assert again.challenger_version is None
+
+    # New labels are tried, and force overrides the check.
+    set_f1_scores(monkeypatch, champion=0.9, challenger=0.5)
+    batch.iloc[1:].to_parquet(trained.LABELED_BATCH_PATH, index=False)
+    assert retrain(trained).challenger_version == "3"
+    set_f1_scores(monkeypatch, champion=0.9, challenger=0.5)
+    assert retrain(trained, force=True).challenger_version == "4"
+
+
+def test_waits_for_labels_of_drifted_traffic(
+    trained: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    save_traffic(trained, "normal")
+    set_drift(monkeypatch, detected=True)
+    monkeypatch.setattr(retrain_module, "is_drifted", lambda rows, settings: False)
+    result = retrain(trained)
+    assert result.drift_detected is True
+    assert "does not contain it yet" in result.skip_reason
+    assert len(MlflowClient().search_model_versions(f"name='{MODEL}'")) == 1
 
 
 @pytest.mark.parametrize(("delta", "promoted"), [(0.0, True), (0.1, False)])

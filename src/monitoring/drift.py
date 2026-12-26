@@ -7,6 +7,7 @@ Run with ``python -m src.monitoring.drift``. Exit status: 0 healthy, 2 drift det
 import json
 import logging
 import sys
+from collections import deque
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -14,6 +15,7 @@ from typing import Any
 
 import pandas as pd
 from evidently import Report
+from evidently.core.report import Snapshot
 from evidently.presets import DataDriftPreset
 
 from src.config import Settings, get_settings
@@ -51,7 +53,10 @@ def load_reference(settings: Settings) -> pd.DataFrame:
 
 
 def load_production(settings: Settings) -> pd.DataFrame:
-    """Load the logged features, skipping malformed lines such as a partial last write."""
+    """Load the features of the latest logged predictions, up to DRIFT_WINDOW_ROWS.
+
+    Malformed lines, such as a partial last write, are skipped.
+    """
     path = settings.PREDICTIONS_LOG_PATH
     if not path.exists():
         raise DriftCheckError(f"{path} not found; no predictions have been logged")
@@ -59,7 +64,7 @@ def load_production(settings: Settings) -> pd.DataFrame:
     rows: list[list[float]] = []
     skipped = 0
     with path.open(encoding="utf-8") as file:
-        for line in file:
+        for line in deque(file, maxlen=settings.DRIFT_WINDOW_ROWS):
             try:
                 features = json.loads(line)["features"]
                 rows.append([float(features[column]) for column in FEATURE_COLUMNS])
@@ -89,26 +94,37 @@ def parse_snapshot(snapshot: dict[str, Any]) -> tuple[int, float, dict[str, floa
     return int(summary["count"]), float(summary["share"]), p_values
 
 
-def detect_drift(settings: Settings | None = None) -> DriftResult:
-    """Run the drift check on the logged predictions and save the HTML and JSON reports.
+def run_report(reference: pd.DataFrame, current: pd.DataFrame, settings: Settings) -> Snapshot:
+    """Compare two sets of rows with Evidently.
 
     The Kolmogorov-Smirnov test is set explicitly: for large references, Evidently
     defaults to a distance that flags most columns of a small batch even without drift.
     """
-    settings = settings or get_settings()
-    reference, production = load_reference(settings), load_production(settings)
-    threshold = settings.DRIFT_SHARE_THRESHOLD
-
     report = Report(
         [
             DataDriftPreset(
-                drift_share=threshold,
+                drift_share=settings.DRIFT_SHARE_THRESHOLD,
                 num_method="ks",
                 num_threshold=settings.DRIFT_P_VALUE_THRESHOLD,
             )
         ]
     )
-    snapshot = report.run(current_data=production, reference_data=reference)
+    return report.run(current_data=current, reference_data=reference)
+
+
+def is_drifted(rows: pd.DataFrame, settings: Settings) -> bool:
+    """Return whether the given rows drifted from the reference. No reports are saved."""
+    snapshot = run_report(load_reference(settings), rows[FEATURE_COLUMNS], settings)
+    _, share, _ = parse_snapshot(snapshot.dict())
+    return share >= settings.DRIFT_SHARE_THRESHOLD
+
+
+def detect_drift(settings: Settings | None = None) -> DriftResult:
+    """Run the drift check on the logged predictions and save the HTML and JSON reports."""
+    settings = settings or get_settings()
+    reference, production = load_reference(settings), load_production(settings)
+    threshold = settings.DRIFT_SHARE_THRESHOLD
+    snapshot = run_report(reference, production, settings)
     count, share, p_values = parse_snapshot(snapshot.dict())
 
     result = DriftResult(

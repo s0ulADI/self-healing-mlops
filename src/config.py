@@ -49,6 +49,9 @@ class Settings(BaseSettings):
     # Per-column Kolmogorov-Smirnov p-value at or below which a column counts as drifted.
     DRIFT_P_VALUE_THRESHOLD: float = Field(default=0.05, gt=0, lt=1)
     DRIFT_MIN_ROWS: int = Field(default=50, gt=0)
+    # Only the latest logged predictions are checked, so that older ones cannot hide new drift.
+    DRIFT_WINDOW_ROWS: int = Field(default=1_000, gt=0)
+    HEAL_INTERVAL_SECONDS: float = Field(default=300.0, gt=0)
 
     # Synthetic fallback dataset, used when RAW_DATA_PATH does not exist
     SYNTHETIC_N_ROWS: int = Field(default=10_000, gt=0)

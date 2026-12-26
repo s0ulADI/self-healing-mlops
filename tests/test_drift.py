@@ -138,6 +138,9 @@ def test_simulate_saves_only_accepted_rows(
 
     expected = build_batch("drifted", 60, settings, SEED).iloc[1:].reset_index(drop=True)
     saved = pd.read_parquet(settings.LABELED_BATCH_PATH)
+    assert [path.name for path in settings.PRODUCTION_DATA_DIR.iterdir()] == [
+        settings.LABELED_BATCH_PATH.name
+    ]
     pd.testing.assert_frame_equal(saved, expected)
     assert result.fraud_rows == saved[TARGET_COLUMN].sum() > 0
 
@@ -199,6 +202,13 @@ def test_short_log_raises(settings: Settings, reference: pd.DataFrame) -> None:
     write_log(settings, reference.head(settings.DRIFT_MIN_ROWS - 1))
     with pytest.raises(DriftCheckError, match="Only 49"):
         load_production(settings)
+
+
+def test_only_latest_rows_are_checked(settings: Settings, reference: pd.DataFrame) -> None:
+    write_log(settings, reference.head(80))
+    production = load_production(settings.model_copy(update={"DRIFT_WINDOW_ROWS": 60}))
+    expected = reference.loc[20:79, FEATURE_COLUMNS].reset_index(drop=True)
+    pd.testing.assert_frame_equal(production, expected, check_dtype=False)
 
 
 def test_malformed_lines_are_skipped(settings: Settings, reference: pd.DataFrame) -> None:

@@ -23,6 +23,7 @@ from src.data.preprocess import (
     TARGET_COLUMN,
     generate_synthetic_data,
     validate_schema,
+    write_parquet,
 )
 
 logger = logging.getLogger(__name__)
@@ -189,8 +190,7 @@ def simulate(
 
     accepted = batch.loc[predictions.index]
     is_fraud = accepted[TARGET_COLUMN] == 1
-    settings.LABELED_BATCH_PATH.parent.mkdir(parents=True, exist_ok=True)
-    accepted.reset_index(drop=True).to_parquet(settings.LABELED_BATCH_PATH, index=False)
+    write_parquet(accepted.reset_index(drop=True), settings.LABELED_BATCH_PATH)
 
     result = SimulationResult(
         sent=len(batch),
