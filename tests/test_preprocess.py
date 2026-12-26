@@ -141,3 +141,10 @@ def test_prepare_data_saves_training_split_as_reference(settings: Settings) -> N
     reference = pd.read_parquet(settings.REFERENCE_DATA_PATH)
     assert reference.columns.tolist() == ALL_COLUMNS
     pd.testing.assert_frame_equal(reference, data.train)
+
+
+def test_prepare_data_resets_training_history(settings: Settings) -> None:
+    settings.ensure_directories()
+    settings.TRAINING_HISTORY_PATH.touch()
+    prepare_data(settings)
+    assert not settings.TRAINING_HISTORY_PATH.exists()

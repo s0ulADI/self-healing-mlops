@@ -96,7 +96,10 @@ def split_data(df: pd.DataFrame, settings: Settings) -> tuple[pd.DataFrame, pd.D
 
 
 def prepare_data(settings: Settings | None = None) -> PreparedData:
-    """Load and split the data, and save the training split as the drift reference."""
+    """Load and split the data, and save the training split as the drift reference.
+
+    Deletes the training history of earlier retraining runs: this is a fresh baseline.
+    """
     settings = settings or get_settings()
     settings.ensure_directories()
 
@@ -105,5 +108,6 @@ def prepare_data(settings: Settings | None = None) -> PreparedData:
 
     settings.REFERENCE_DATA_PATH.parent.mkdir(parents=True, exist_ok=True)
     train.to_parquet(settings.REFERENCE_DATA_PATH, index=False)
+    settings.TRAINING_HISTORY_PATH.unlink(missing_ok=True)
     logger.info("Saved %d reference rows to %s", len(train), settings.REFERENCE_DATA_PATH)
     return PreparedData(train=train, test=test, source=source)

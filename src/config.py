@@ -34,6 +34,9 @@ class Settings(BaseSettings):
     REPORTS_DIR: Path = _under("PROJECT_ROOT", "reports")
     RAW_DATA_PATH: Path = _under("RAW_DATA_DIR", "creditcard.csv")
     REFERENCE_DATA_PATH: Path = _under("REFERENCE_DATA_DIR", "reference.parquet")
+    # Rows the champion was trained on. Absent until the first promotion by retraining;
+    # until then they are the reference data.
+    TRAINING_HISTORY_PATH: Path = _under("REFERENCE_DATA_DIR", "training_history.parquet")
     PREDICTIONS_LOG_PATH: Path = _under("PRODUCTION_DATA_DIR", "predictions.jsonl")
     LABELED_BATCH_PATH: Path = _under("PRODUCTION_DATA_DIR", "labeled_batch.parquet")
     DRIFT_REPORT_HTML_PATH: Path = _under("REPORTS_DIR", "drift_report.html")
@@ -95,6 +98,12 @@ class Settings(BaseSettings):
     XGB_SUBSAMPLE: float = Field(default=0.9, gt=0, le=1)
     XGB_COLSAMPLE_BYTREE: float = Field(default=0.9, gt=0, le=1)
 
+    # Retraining
+    # Share of the labeled batch held out to compare champion and challenger.
+    RETRAIN_BATCH_HOLDOUT_SIZE: float = Field(default=0.4, gt=0, lt=1)
+    # The challenger must reach the champion's F1 plus this; at 0, a tie promotes it.
+    PROMOTION_MIN_F1_DELTA: float = Field(default=0.0, ge=0, le=1)
+
     # Serving. 0.5 matches the cutoff XGBClassifier.predict uses for the training metrics.
     FRAUD_THRESHOLD: float = Field(default=0.5, ge=0, le=1)
 
@@ -104,6 +113,7 @@ class Settings(BaseSettings):
     MLFLOW_EXPERIMENT_NAME: str = "fraud-detection"
     MODEL_NAME: str = "fraud-detector"
     MODEL_ALIAS: str = "champion"
+    PREVIOUS_CHAMPION_ALIAS: str = "previous-champion"
 
     @model_validator(mode="after")
     def _anchor_sqlite_uri(self) -> Self:
