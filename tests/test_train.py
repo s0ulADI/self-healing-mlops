@@ -1,7 +1,5 @@
 """Tests for model training and MLflow registration."""
 
-from collections.abc import Iterator
-
 import mlflow
 import pandas as pd
 import pytest
@@ -13,13 +11,11 @@ from src.models.train import build_params, compute_scale_pos_weight, train_and_r
 
 
 @pytest.fixture
-def fast_settings(settings: Settings) -> Iterator[Settings]:
-    """Small dataset and model; restores the global MLflow tracking URI afterwards."""
-    previous_uri = mlflow.get_tracking_uri()
-    yield settings.model_copy(
+def fast_settings(registry: Settings) -> Settings:
+    """Small dataset and model."""
+    return registry.model_copy(
         update={"SYNTHETIC_N_ROWS": 1_000, "SYNTHETIC_FRAUD_RATE": 0.05, "XGB_N_ESTIMATORS": 10}
     )
-    mlflow.set_tracking_uri(previous_uri)
 
 
 def test_scale_pos_weight_is_negative_to_positive_ratio() -> None:

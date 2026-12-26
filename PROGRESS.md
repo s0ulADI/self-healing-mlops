@@ -7,16 +7,16 @@
 - [x] M4: Traffic simulator with injectable covariate shift
 - [x] M5: Evidently AI drift detection & alerting
 - [x] M6: Automated retraining + champion/challenger promotion loop
-- [ ] M7: Docker, docker-compose, GitHub Actions CI, benchmarks, README
+- [x] M7: Docker, docker-compose, GitHub Actions CI, benchmarks, README
 
 ## Last Session Notes
-- Current status: M1 to M6 built. `python -m src.models.train` prepares data, trains, registers `fraud-detector` and assigns `champion`.
+- Current status: M1 to M7 built. `python -m src.models.train` prepares data, trains, registers `fraud-detector` and assigns `champion`.
 - Synthetic data is used until `data/raw/creditcard.csv` exists.
 - `src.models.train` creates a fresh baseline: it moves `champion` without a comparison, resets the reference and deletes the training history. Use `src.models.retrain` for everything after that.
 - Serve with `uvicorn src.api.main:app`. The alias is resolved to a version, and that exact version is loaded, so logged versions are always correct.
 - Predictions are appended to `PREDICTIONS_LOG_PATH` as JSON lines, with the inputs nested under `features`.
 - `python -m src.models.retrain [--force] [--notify-api]`: exit 0 completed (including skipped or rejected), 1 could not run. A failed `/reload` keeps the promotion; the API then serves the old model until it is reloaded.
-- `/reload` has no authentication, and the log lock covers one process only: restrict the endpoint and run a single worker in M7, or revisit both.
+- `/reload` has no authentication, and the log lock covers one process only: Compose publishes ports on localhost only and runs one API worker. Revisit both before a real deployment.
 - Simulate traffic with `python -m src.monitoring.simulator --mode normal|drifted --clear-log`. Without `--clear-log`, runs mix in one log and dilute the drift.
 - Accepted rows and their labels are saved to `LABELED_BATCH_PATH`, overwriting the previous batch. Drifted batches have 10% fraud, with a signal the first model does not know.
 - Check drift with `python -m src.monitoring.drift`: exit 0 healthy, 2 drift, 1 could not run. It uses the KS test because Evidently's default gives false alarms on small batches.
@@ -25,4 +25,8 @@
 - On promotion, the labeled batch becomes `reference.parquet` (so drift clears) and the accumulated training rows go to `training_history.parquet`.
 - With `PROMOTION_MIN_F1_DELTA` at 0, a tie promotes the challenger, so a forced rerun on the same batch can overwrite `previous-champion`.
 - Small batches make the promotion gate noisy; use `--n-samples 2000` with the simulator. Simulated normal rows are sampled from the reference, so scores on them are optimistic.
-- Next step: Run the full loop once against a live API, then build M7.
+- Docker: `docker compose up --build` starts `mlflow`, then `bootstrap` (`src.models.bootstrap`, trains only if the champion or reference is missing), then `api`. `API_PORT` and `MLFLOW_PORT` change the host ports.
+- MLflow rejects unknown host names with a 403 that its `/health` does not show; new clients must be added to `--allowed-hosts`.
+- Docker and local runs share `data/` but have separate MLflow registries. Use one or the other: after switching, retrain a baseline with `src.models.train`.
+- Dependencies are not locked, so image builds are not exactly reproducible.
+- Next step: Fill in the `TODO` benchmark numbers in `README.md`.

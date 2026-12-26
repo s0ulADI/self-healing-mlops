@@ -37,6 +37,12 @@ include = ["src*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+# Deprecations inside third-party packages, which this project cannot fix.
+filterwarnings = [
+    "ignore::starlette.exceptions.StarletteDeprecationWarning",
+    "ignore::litestar.exceptions.LitestarDeprecationWarning",
+    "ignore:numpy.core is deprecated:DeprecationWarning",
+]
 
 [tool.ruff]
 line-length = 100
